@@ -39,6 +39,7 @@ class Collections
         'audit' => Models\AuditLog::class,
         'tasks' => Models\TaskItem::class,
         'events' => Models\CalendarEvent::class,
+        'levy-charges' => Models\LevyCharge::class,
     ];
 
     public static function keys(): array
