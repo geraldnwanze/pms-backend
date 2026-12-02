@@ -1,14 +1,10 @@
 <?php
 
-use App\Http\Controllers\Api\AuthController as DemoAuthController;
-use App\Http\Controllers\Api\BootstrapController as DemoBootstrapController;
-use App\Http\Controllers\Api\EntityController as DemoEntityController;
-use App\Http\Controllers\Api\ResetController;
-use App\Http\Controllers\Api\SyncController;
 use App\Http\Controllers\Api\V1\AdminController;
 use App\Http\Controllers\Api\V1\AnalyticsController;
 use App\Http\Controllers\Api\V1\AuthController;
 use App\Http\Controllers\Api\V1\AutoDebitController;
+use App\Http\Controllers\Api\V1\BillingController;
 use App\Http\Controllers\Api\V1\BootstrapController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\DirectoryController;
@@ -18,6 +14,8 @@ use App\Http\Controllers\Api\V1\MaintenancePayoutController;
 use App\Http\Controllers\Api\V1\MembershipController;
 use App\Http\Controllers\Api\V1\ModuleController;
 use App\Http\Controllers\Api\V1\PaymentController;
+use App\Http\Controllers\Api\V1\PaymentGatewayController;
+use App\Http\Controllers\Api\V1\PlatformController;
 use App\Http\Controllers\Api\V1\PortalController;
 use App\Http\Controllers\Api\V1\PushController;
 use App\Http\Controllers\Api\V1\RbacController;
@@ -26,12 +24,22 @@ use App\Http\Controllers\Api\V1\ReportController;
 use App\Http\Controllers\Api\V1\SettingsController;
 use App\Http\Controllers\Api\V1\WebhookController;
 use App\Http\Controllers\Api\V1\WorkflowController;
-use App\Support\Collections;
 use App\Support\EntityRegistry;
+use App\Support\Heartbeat;
 use App\Support\Modules;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/health', fn () => ['ok' => true, 'time' => now()->toIso8601String()]);
+
+// For an uptime monitor: 200 while the scheduler and the queue worker are both beating, 503 once either has been silent
+// for three minutes. Reveals nothing but which of the two is down.
+Route::get('/health/background', function () {
+    $scheduler = Heartbeat::isAlive(Heartbeat::SCHEDULER);
+    $worker = Heartbeat::isAlive(Heartbeat::WORKER);
+
+    return response()->json(['ok' => $scheduler && $worker, 'scheduler' => $scheduler, 'worker' => $worker],
+        $scheduler && $worker ? 200 : 503);
+});
 
 /*
 |--------------------------------------------------------------------------
@@ -40,24 +48,50 @@ Route::get('/health', fn () => ['ok' => true, 'time' => now()->toIso8601String()
 */
 Route::prefix('v1')->group(function () {
     Route::get('/auth/demo-users', [AuthController::class, 'demoUsers']);
-    Route::post('/auth/register', [AuthController::class, 'register'])->middleware('throttle:auth-register');
-    Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:auth-login');
+    // The plans on offer: for a pricing page and the sign-up form.
+    Route::get('/plans', [BillingController::class, 'catalogue']);
+    // Whether the "I'm not a robot" challenge is on, and the public key the page needs to draw it.
+    Route::get('/auth/captcha', [AuthController::class, 'captcha']);
+    Route::post('/auth/register', [AuthController::class, 'register'])->middleware(['throttle:auth-register', 'captcha']);
+    Route::post('/auth/login', [AuthController::class, 'login'])->middleware(['throttle:auth-login', 'captcha:password']);
     Route::post('/auth/verify-email', [AuthController::class, 'verifyEmail'])->middleware('throttle:email-verify');
-    Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:auth-recovery');
-    Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:auth-recovery');
+    Route::post('/auth/forgot-password', [AuthController::class, 'forgotPassword'])->middleware(['throttle:auth-recovery', 'captcha']);
+    Route::post('/auth/reset-password', [AuthController::class, 'resetPassword'])->middleware(['throttle:auth-recovery', 'captcha']);
 
     // Payment-gateway webhooks — unauthenticated, signature-verified in the handler.
     Route::post('/webhooks/paystack', [WebhookController::class, 'paystack']);
+    // A customer's own Paystack account: the token says whose, and the signature is then checked with that customer's secret key.
+    Route::post('/webhooks/paystack/{token}', [WebhookController::class, 'paystack'])->where('token', '[A-Za-z0-9]{20,64}');
 
     // Proof-of-payment file — auth is the URL signature (see PaymentController@receiptLink).
     Route::get('/payments/{id}/receipt', [PaymentController::class, 'receipt'])->name('v1.payments.receipt');
 
-    Route::middleware(['auth:sanctum', 'account.active'])->group(function () {
+    Route::middleware(['auth:sanctum', 'account.active', 'org'])->group(function () {
         Route::get('/auth/me', [AuthController::class, 'me']);
         Route::post('/auth/logout', [AuthController::class, 'logout']);
         Route::post('/auth/email/resend', [AuthController::class, 'resendVerification'])->middleware('throttle:email-resend');
 
+        // The platform console: only for the people who run the service. It sees customers' business (plan, billing, size), never their data.
+        Route::middleware('platform')->prefix('platform')->group(function () {
+            Route::get('/overview', [PlatformController::class, 'overview']);
+            Route::get('/organizations', [PlatformController::class, 'organizations']);
+            Route::get('/organizations/{id}', [PlatformController::class, 'organization']);
+            Route::post('/organizations/{id}/suspend', [PlatformController::class, 'suspend'])->middleware('throttle:30,1');
+            Route::post('/organizations/{id}/restore', [PlatformController::class, 'restore'])->middleware('throttle:30,1');
+            Route::post('/organizations/{id}/extend-trial', [PlatformController::class, 'extendTrial'])->middleware('throttle:30,1');
+            Route::post('/organizations/{id}/extend-paid', [PlatformController::class, 'extendPaid'])->middleware('throttle:30,1');
+            Route::put('/organizations/{id}/plan', [PlatformController::class, 'setPlan'])->middleware('throttle:30,1');
+            Route::get('/activity', [PlatformController::class, 'activity']);
+        });
+
         Route::get('/bootstrap', BootstrapController::class);
+        Route::get('/billing', [BillingController::class, 'show']);
+        Route::put('/billing/plan', [BillingController::class, 'choose'])->middleware('throttle:10,1');
+        Route::post('/billing/subscribe', [BillingController::class, 'subscribe'])->middleware('throttle:10,1');
+        Route::post('/billing/card', [BillingController::class, 'card'])->middleware('throttle:10,1');
+        Route::post('/billing/verify', [BillingController::class, 'verify'])->middleware('throttle:30,1');
+        Route::post('/billing/cancel', [BillingController::class, 'cancel'])->middleware('throttle:10,1');
+        Route::post('/billing/resume', [BillingController::class, 'resume'])->middleware('throttle:10,1');
         Route::post('/admin/reset', [AdminController::class, 'reset']);
 
         // --- Dashboards: server-computed rollups, tailored per persona ---
@@ -86,6 +120,9 @@ Route::prefix('v1')->group(function () {
 
         Route::get('/settings/organization', [SettingsController::class, 'organization']);
         Route::put('/settings/organization', [SettingsController::class, 'updateOrganization']);
+        Route::get('/integrations/paystack', [PaymentGatewayController::class, 'show']);
+        Route::put('/integrations/paystack', [PaymentGatewayController::class, 'connect'])->middleware('throttle:6,1');
+        Route::delete('/integrations/paystack', [PaymentGatewayController::class, 'disconnect'])->middleware('throttle:6,1');
         Route::get('/integrations', [SettingsController::class, 'integrations']);
         Route::put('/integrations', [SettingsController::class, 'updateIntegrations']);
 
@@ -155,35 +192,6 @@ Route::prefix('v1')->group(function () {
                 Route::match(['put', 'patch'], '/{id}', [EntityController::class, 'update'])->defaults('resource', $resource);
                 Route::delete('/{id}', [EntityController::class, 'destroy'])->defaults('resource', $resource);
             });
-        }
-    });
-});
-
-/*
-|--------------------------------------------------------------------------
-| Legacy demo API — passwordless snapshot bootstrap/sync (X-User-Id header
-| auth). The SPA now uses v1 only; this is local/testing/development-only
-| (404 elsewhere) and its resolver is scoped to this group, never global.
-|--------------------------------------------------------------------------
-*/
-Route::middleware(['demo.only', 'demo.resolve'])->group(function () {
-    Route::get('/demo-users', [DemoAuthController::class, 'demoUsers']);
-    Route::post('/login', [DemoAuthController::class, 'login']);
-
-    Route::middleware('demo.auth')->group(function () {
-        Route::get('/me', [DemoAuthController::class, 'me']);
-        Route::post('/logout', [DemoAuthController::class, 'logout']);
-
-        Route::get('/bootstrap', DemoBootstrapController::class);
-        Route::put('/sync', SyncController::class);
-        Route::post('/reset', ResetController::class);
-
-        foreach (Collections::SYNCABLE as $name) {
-            Route::get("/{$name}", [DemoEntityController::class, 'index'])->defaults('collection', $name);
-            Route::post("/{$name}", [DemoEntityController::class, 'store'])->defaults('collection', $name);
-            Route::get("/{$name}/{id}", [DemoEntityController::class, 'show'])->defaults('collection', $name);
-            Route::match(['put', 'patch'], "/{$name}/{id}", [DemoEntityController::class, 'update'])->defaults('collection', $name);
-            Route::delete("/{$name}/{id}", [DemoEntityController::class, 'destroy'])->defaults('collection', $name);
         }
     });
 });

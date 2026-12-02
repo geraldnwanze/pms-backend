@@ -2,7 +2,7 @@
 
 namespace Tests\Feature\Modules;
 
-use App\Models\Setting;
+use App\Models\Organization;
 use App\Support\Modules;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -16,7 +16,13 @@ class ModulesLockTest extends PmsTestCase
 {
     private function stored(): array
     {
-        return Setting::query()->find('modules')?->value['disabled'] ?? [];
+        return Organization::query()->find($this->w->organization->id)->modules['disabled'] ?? [];
+    }
+
+    /** Another process switches these off. It writes the row directly, so this process's copy of it is left out of date. */
+    private function elsewhereSwitchedOff(array $keys): void
+    {
+        Organization::query()->whereKey($this->w->organization->id)->update(['modules' => json_encode(['disabled' => $keys])]);
     }
 
     public function test_a_switch_builds_on_what_another_writer_stored_after_this_one_read_the_list(): void
@@ -24,7 +30,7 @@ class ModulesLockTest extends PmsTestCase
         $slow = new Modules;
         $slow->disabled();                                            // read the list: nothing is off
 
-        (new Modules)->set('planner', false);                         // somebody else switches Planner off meanwhile
+        $this->elsewhereSwitchedOff(['planner']);                     // somebody else switches Planner off meanwhile
         $slow->set('utilities', false);                               // and only now does this writer switch Utilities off
 
         $this->assertSame(['utilities', 'planner'], $this->stored(), 'Planner must stay off');
@@ -32,11 +38,12 @@ class ModulesLockTest extends PmsTestCase
 
     public function test_switching_on_does_not_bring_back_a_module_another_writer_switched_off_meanwhile(): void
     {
-        (new Modules)->set('planner', false);
+        $this->elsewhereSwitchedOff(['planner']);
+        $this->w->organization->refresh();
         $slow = new Modules;
         $slow->disabled();                                            // sees Planner off
 
-        (new Modules)->set('utilities', false);
+        $this->elsewhereSwitchedOff(['utilities', 'planner']);
         $changed = $slow->set('planner', true);
 
         $this->assertSame(['planner'], $changed);
@@ -47,7 +54,7 @@ class ModulesLockTest extends PmsTestCase
     {
         $slow = new Modules;
         $slow->disabled();
-        (new Modules)->set('planner', false);                         // somebody else already did it
+        $this->elsewhereSwitchedOff(['planner']);                     // somebody else already did it
 
         $changed = $slow->set('planner', false);
 
@@ -59,7 +66,7 @@ class ModulesLockTest extends PmsTestCase
     {
         $slow = new Modules;
         $slow->disabled();                                            // Maintenance looks on
-        (new Modules)->set('maintenance', false, cascade: true);      // but it has just been switched off
+        $this->elsewhereSwitchedOff(['maintenance', 'payouts']);      // but it has just been switched off
 
         $this->expectException(ValidationException::class);           // so Payouts cannot be switched on over it
         $slow->set('payouts', true);
@@ -73,19 +80,18 @@ class ModulesLockTest extends PmsTestCase
         $modules->set('planner', false);
         $this->assertFalse($modules->enabled('planner'));
 
-        (new Modules)->set('planner', true);
+        $this->elsewhereSwitchedOff([]);                              // somebody switches Planner back on
         $modules->set('utilities', false);
         $this->assertTrue($modules->enabled('planner'), 'it sees the other writer\'s change, not a remembered list');
     }
 
-    public function test_the_very_first_switch_creates_the_row_and_a_second_one_reuses_it(): void
+    public function test_switches_from_separate_instances_accumulate_on_the_organizations_one_row(): void
     {
-        $this->assertNull(Setting::query()->find('modules'));
+        $this->assertSame([], $this->stored());
 
         (new Modules)->set('planner', false);
         (new Modules)->set('reports', false);
 
-        $this->assertSame(1, Setting::query()->where('key', 'modules')->count());
         $this->assertSame(['planner', 'reports'], $this->stored());
     }
 
@@ -98,7 +104,7 @@ class ModulesLockTest extends PmsTestCase
             // expected
         }
 
-        $this->assertNull(Setting::query()->find('modules'), 'not even the empty row');
+        $this->assertSame([], $this->stored());
         $this->assertTrue((new Modules)->enabled('maintenance'));
     }
 
@@ -124,6 +130,6 @@ class ModulesLockTest extends PmsTestCase
 
         (new Modules)->set('planner', false);
 
-        $this->assertNotEmpty(array_filter($queries, fn ($sql) => str_contains($sql, '"settings"') && str_contains($sql, 'for update')), 'the settings row must be selected FOR UPDATE');
+        $this->assertNotEmpty(array_filter($queries, fn ($sql) => str_contains($sql, '"organizations"') && str_contains($sql, 'for update')), 'the organization\'s row must be selected FOR UPDATE');
     }
 }

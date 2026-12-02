@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Console\Concerns\RunsForEachOrganization;
 use App\Console\Concerns\SkipsWhenModuleOff;
 use App\Services\LateFeeService;
 use Illuminate\Console\Command;
@@ -13,7 +14,7 @@ use Illuminate\Support\Carbon;
  */
 class ApplyLateFees extends Command
 {
-    use SkipsWhenModuleOff;
+    use RunsForEachOrganization, SkipsWhenModuleOff;
 
     protected $signature = 'pms:apply-late-fees
         {--dry-run : List the fees that would be charged without charging any}

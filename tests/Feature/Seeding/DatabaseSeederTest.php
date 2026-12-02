@@ -4,6 +4,7 @@ namespace Tests\Feature\Seeding;
 
 use App\Models\Invoice;
 use App\Models\Lease;
+use App\Models\Organization;
 use App\Models\Property;
 use App\Models\PropertyMember;
 use App\Models\Unit;
@@ -13,6 +14,7 @@ use App\Services\LateFeeService;
 use App\Services\LeaseService;
 use App\Services\MetricsService;
 use App\Services\StatusRefreshService;
+use App\Support\Tenancy;
 use Database\Seeders\DatabaseSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
@@ -52,6 +54,31 @@ class DatabaseSeederTest extends TestCase
         Carbon::setTestNow("{$today} 09:00:00");
         $fixed ? putenv('SEED_FIXED_DATES=true') : putenv('SEED_FIXED_DATES');
         $this->seed(DatabaseSeeder::class);
+
+        // The demo is one organization's data; the assertions that follow look at it as that organization.
+        app(Tenancy::class)->set(Organization::query()->findOrFail('org_demo'));
+    }
+
+    // ---- the demo organization's payment account ---------------------------------------------------------
+
+    public function test_the_demo_organization_collects_rent_with_the_servers_paystack_keys_when_it_has_some(): void
+    {
+        config(['services.paystack.secret_key' => 'sk_test_demosecret123', 'services.paystack.public_key' => 'pk_test_demopublic123']);
+
+        $this->seedOn('2026-08-25');
+
+        $org = Organization::query()->findOrFail('org_demo');
+        $this->assertTrue($org->hasPaystack());
+        $this->assertSame(['pk_test_demopublic123', 'sk_test_demosecret123', 40], [$org->paystackPublicKey, $org->paystackSecretKey, strlen($org->paystackWebhookToken)]);
+    }
+
+    public function test_without_keys_on_the_server_the_demo_organization_has_no_online_payments(): void
+    {
+        config(['services.paystack.secret_key' => null]);
+
+        $this->seedOn('2026-08-25');
+
+        $this->assertFalse(Organization::query()->findOrFail('org_demo')->hasPaystack());
     }
 
     // ---- shiftDates ----------------------------------------------------------

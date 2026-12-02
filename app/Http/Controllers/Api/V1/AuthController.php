@@ -6,12 +6,18 @@ use App\Http\Concerns\ApiResponses;
 use App\Http\Controllers\Controller;
 use App\Mail\PasswordResetMail;
 use App\Models\Lease;
+use App\Models\Organization;
+use App\Models\PropertyMember;
 use App\Models\User;
 use App\Services\AuditService;
+use App\Services\CaptchaService;
 use App\Services\EmailVerificationService;
+use App\Services\OrganizationService;
 use App\Support\FrontendUrl;
+use App\Support\Tenancy;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Password;
@@ -24,12 +30,17 @@ class AuthController extends Controller
 
     private const AVATAR_COLORS = ['#059669', '#0891b2', '#7c3aed', '#db2777', '#ea580c', '#2563eb', '#65a30d', '#c026d3', '#0d9488', '#d97706'];
 
-    public function __construct(private AuditService $audit, private EmailVerificationService $verification) {}
+    public function __construct(
+        private AuditService $audit,
+        private EmailVerificationService $verification,
+        private OrganizationService $organizations,
+        private Tenancy $tenancy,
+    ) {}
 
     /**
-     * Register a plain account. New users hold the `user` role and see no
-     * property data until they either create a property (becoming its owner)
-     * or accept an invitation to one.
+     * Sign up. Naming a company creates a new organization (a customer account) with this person as its superadmin.
+     * Without a name, the address must have a property invitation waiting, and the account joins the organization that
+     * sent it as a plain `user` (it sees nothing until the address is verified and the invitation accepted).
      */
     public function register(Request $request): JsonResponse
     {
@@ -37,6 +48,7 @@ class AuthController extends Controller
             'name' => ['required', 'string', 'max:120'],
             'email' => ['required', 'email', 'max:180', 'unique:users,email'],
             'phone' => ['nullable', 'string', 'max:40'],
+            'organizationName' => ['nullable', 'string', 'max:120'],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
             'device_name' => ['sometimes', 'string'],
             // Self-service sign-up can never pick a role — least of all admin.
@@ -46,27 +58,47 @@ class AuthController extends Controller
         ]);
 
         $email = Str::lower($data['email']);
+        $companyName = trim((string) ($data['organizationName'] ?? ''));
 
-        $user = User::query()->create([
-            'id' => 'usr_'.Str::lower(Str::random(12)),
-            'name' => $data['name'],
-            'email' => $email,
-            'phone' => $data['phone'] ?? null,
-            'password' => Hash::make($data['password']),
-            'role' => 'user',
-            'avatarColor' => self::AVATAR_COLORS[crc32($email) % count(self::AVATAR_COLORS)],
-            'twoFactorEnabled' => false,
-            'status' => 'active',
-            'lastLoginAt' => now()->format('Y-m-d\TH:i:s'),
-        ]);
+        // Nobody is signed in yet, so look for a waiting invitation across organizations.
+        $invitedTo = $companyName !== '' ? null : $this->tenancy->withoutScope(fn () => PropertyMember::query()
+            ->where('status', 'invited')->whereRaw('lower(email) = ?', [$email])->value('organizationId'));
 
-        // Invitations addressed to this email are NOT attached here: anyone can type any address into the
-        // sign-up form. They are handed over once the address is verified (EmailVerificationService).
-        $verifyToken = $this->verification->send($user);
+        if ($companyName === '' && ! $invitedTo) {
+            throw ValidationException::withMessages(['organizationName' => ['Enter the name of your company or portfolio.']]);
+        }
 
-        $token = $user->createToken($data['device_name'] ?? 'api')->plainTextToken;
+        [$user, $token, $verifyToken] = DB::transaction(function () use ($data, $email, $companyName, $invitedTo) {
+            $organization = $companyName !== ''
+                ? $this->organizations->create($companyName)
+                : Organization::query()->findOrFail($invitedTo);
 
-        $this->audit->record($user, 'create', 'User', $user->id, "Registered account for {$user->name}");
+            return $this->tenancy->run($organization, function () use ($data, $email, $companyName) {
+                $user = User::query()->create([
+                    'id' => 'usr_'.Str::lower(Str::random(12)),
+                    'name' => $data['name'],
+                    'email' => $email,
+                    'phone' => $data['phone'] ?? null,
+                    'password' => Hash::make($data['password']),
+                    // The person who opens an account runs it: the one role that can switch its modules on and off.
+                    'role' => $companyName !== '' ? 'superadmin' : 'user',
+                    'avatarColor' => self::AVATAR_COLORS[crc32($email) % count(self::AVATAR_COLORS)],
+                    'twoFactorEnabled' => false,
+                    'status' => 'active',
+                    'lastLoginAt' => now()->format('Y-m-d\TH:i:s'),
+                ]);
+
+                // Invitations addressed to this email are NOT attached here: anyone can type any address into the
+                // sign-up form. They are handed over once the address is verified (EmailVerificationService).
+                $verifyToken = $this->verification->send($user);
+
+                $token = $user->createToken($data['device_name'] ?? 'api')->plainTextToken;
+
+                $this->audit->record($user, 'create', 'User', $user->id, "Registered account for {$user->name}");
+
+                return [$user, $token, $verifyToken];
+            });
+        });
 
         $payload = ['token' => $token, 'user' => $user->refresh()];
         if ($verifyToken && app()->environment('local', 'testing', 'development')) {
@@ -184,15 +216,37 @@ class AuthController extends Controller
             throw ValidationException::withMessages(['email' => ['This account has been deactivated. Contact your administrator.']]);
         }
 
-        $user->forceFill(['lastLoginAt' => now()->format('Y-m-d\TH:i:s')])->save();
-        $token = $user->createToken($data['device_name'] ?? 'api')->plainTextToken;
+        // A suspended organization's people cannot sign in. The one exception: the superadmin of an account suspended for not paying,
+        // who has to be able to get in to pay.
+        $organization = $user->organization;
+        if ($organization && ! $organization->isActive() && ! ($organization->isSuspendedForNonPayment() && $user->isSuperAdmin())) {
+            throw ValidationException::withMessages(['email' => ['This account is suspended. Contact support.']]);
+        }
 
-        $this->audit->record($user, 'login', 'Auth', $user->id, "{$user->name} signed in");
+        $user->forceFill(['lastLoginAt' => now()->format('Y-m-d\TH:i:s')])->save();
+
+        // From here on, act for the person's own organization.
+        $token = $this->tenancy->run($user->organization, function () use ($user, $data) {
+            $token = $user->createToken($data['device_name'] ?? 'api')->plainTextToken;
+
+            // The audit trail belongs to a customer; platform operators belong to none (their actions are in the platform's own log).
+            if ($user->organizationId) {
+                $this->audit->record($user, 'login', 'Auth', $user->id, "{$user->name} signed in");
+            }
+
+            return $token;
+        });
 
         return $this->ok([
             'token' => $token,
             'user' => $user,
         ], 'Signed in.');
+    }
+
+    /** Whether the sign-in pages must show the "I'm not a robot" challenge, and the public key to draw it with. */
+    public function captcha(CaptchaService $captcha): JsonResponse
+    {
+        return $this->ok(['enabled' => $captcha->enabled(), 'siteKey' => $captcha->siteKey()], 'Challenge settings.');
     }
 
     /** One representative account per role, for the demo login screen. Local only. */

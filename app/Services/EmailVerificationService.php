@@ -6,6 +6,7 @@ use App\Mail\VerifyEmailMail;
 use App\Models\PropertyMember;
 use App\Models\User;
 use App\Support\FrontendUrl;
+use App\Support\Tenancy;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
@@ -75,8 +76,11 @@ class EmailVerificationService
             throw ValidationException::withMessages(['token' => ['This verification link is invalid or has expired. Request a new one.']]);
         }
 
-        $this->markVerified($user);
-        $this->audit->record($user, 'edit', 'User', $user->id, 'Verified email address');
+        // Nobody is signed in on this link; act for the account's own organization.
+        app(Tenancy::class)->run($user->organization, function () use ($user) {
+            $this->markVerified($user);
+            $this->audit->record($user, 'edit', 'User', $user->id, 'Verified email address');
+        });
 
         return $user->refresh();
     }
@@ -93,9 +97,10 @@ class EmailVerificationService
             'emailVerifyExpiresAt' => null,
         ])->save();
 
-        PropertyMember::query()
+        // Only this account's own organization's invitations: a bare email match must never cross customers.
+        app(Tenancy::class)->run($user->organization, fn () => PropertyMember::query()
             ->whereNull('userId')
             ->whereRaw('lower(email) = ?', [Str::lower($user->email)])
-            ->update(['userId' => $user->id]);
+            ->update(['userId' => $user->id]));
     }
 }

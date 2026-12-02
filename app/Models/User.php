@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\BelongsToOrganization;
 use App\Support\Rbac;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
@@ -9,7 +10,30 @@ use Laravel\Sanctum\HasApiTokens;
 
 class User extends Authenticatable
 {
-    use HasApiTokens, Notifiable;
+    use BelongsToOrganization, HasApiTokens, Notifiable;
+
+    /** Users are found by email to sign in, before any organization is known, so they are not hidden when none is set. */
+    public static function organizationScopeIsStrict(): bool
+    {
+        return false;
+    }
+
+    /**
+     * Someone who runs the service itself: belongs to no customer, and can reach the platform console and nothing a customer owns.
+     * Created only from the command line (`pms:make-operator`); no screen or sign-up can make one.
+     */
+    public function isPlatformOperator(): bool
+    {
+        return $this->role === 'operator' && blank($this->organizationId);
+    }
+
+    /** A user's own organization id is shown to them (it names their live-notification channels). */
+    public function initializeBelongsToOrganization(): void {}
+
+    public function organization()
+    {
+        return $this->belongsTo(Organization::class, 'organizationId');
+    }
 
     public $incrementing = false;
 
@@ -119,7 +143,8 @@ class User extends Authenticatable
      */
     public function recomputeRole(): string
     {
-        if ($this->isAdmin()) {
+        // An operator's role is not derived from memberships (they have none): never touched here.
+        if ($this->isAdmin() || $this->isPlatformOperator()) {
             return $this->role;
         }
 

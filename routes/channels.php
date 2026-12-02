@@ -13,8 +13,11 @@ use Illuminate\Support\Facades\Broadcast;
 |
 |  - its own user channel
 |  - one of its own tenant-record channels (portal logins)
-|  - the channel for its current role
-|  - the global channel (any authenticated user)
+|  - the channel for its current role, in its own organization
+|  - its own organization's global channel
+|
+| The role and global channels carry the organization in their name and are refused to anyone else, so one
+| customer's alerts can never be heard by another.
 |
 */
 
@@ -22,8 +25,8 @@ Broadcast::channel('notifications.user.{id}', function (User $user, string $id) 
     return $user->id === $id || in_array($id, $user->tenantRecordIds(), true);
 });
 
-Broadcast::channel('notifications.role.{role}', function (User $user, string $role) {
-    return $user->role === $role;
+Broadcast::channel('notifications.org.{organization}.role.{role}', function (User $user, string $organization, string $role) {
+    return $user->organizationId === $organization && $user->role === $role;
 });
 
-Broadcast::channel('notifications.all', fn (User $user) => (bool) $user);
+Broadcast::channel('notifications.org.{organization}.all', fn (User $user, string $organization) => $user->organizationId === $organization);

@@ -23,10 +23,16 @@ final class FakePaystack
     /** @var array<string,array<string,mixed>> reference => Paystack transaction data */
     public array $transactions = [];
 
-    /** @var array<int,array{url:string,data:array<string,mixed>}> */
+    /** @var array<int,array{url:string,data:array<string,mixed>,auth:?string}> */
     public array $calls = [];
 
     public bool $refundAccepted = true;
+
+    /** When false, Paystack refuses to start a checkout (a bad key, say). */
+    public bool $initializeAccepted = true;
+
+    /** When true, no request gets an answer (Paystack cannot be reached). */
+    public bool $unreachable = false;
 
     public static function install(): self
     {
@@ -88,9 +94,24 @@ final class FakePaystack
     {
         $url = $request->url();
         $data = $request->data();
-        $this->calls[] = ['url' => $url, 'data' => $data];
+        $this->calls[] = ['url' => $url, 'data' => $data, 'auth' => $request->header('Authorization')[0] ?? null];
+
+        if ($this->unreachable) {
+            throw new ConnectionException('cURL error 6: Could not resolve host');
+        }
+
+        // A key check (connecting an account): any key is good unless it says it is bad.
+        if (str_ends_with($url, '/balance')) {
+            return str_contains((string) ($request->header('Authorization')[0] ?? ''), 'bad')
+                ? Http::response(['status' => false, 'message' => 'Invalid key'], 401)
+                : Http::response(['status' => true, 'message' => 'Balances retrieved', 'data' => []]);
+        }
 
         if (str_contains($url, '/transaction/initialize')) {
+            if (! $this->initializeAccepted) {
+                return Http::response(['status' => false, 'message' => 'Invalid key'], 401);
+            }
+
             return Http::response(['status' => true, 'message' => 'Authorization URL created', 'data' => [
                 'authorization_url' => 'https://checkout.paystack.test/'.$data['reference'],
                 'access_code' => 'ac_test', 'reference' => $data['reference'],

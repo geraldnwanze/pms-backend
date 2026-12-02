@@ -51,7 +51,7 @@ class CardSetupTest extends AutoDebitTestCase
 
     public function test_setup_needs_a_configured_gateway(): void
     {
-        config(['services.paystack.secret_key' => null]);
+        $this->w->organization->forceFill(['paystackSecretKey' => null])->save();
 
         $this->as($this->w->tenantUser)->postJson('/api/v1/auto-debit/setup')->assertStatus(503);
         $this->as($this->w->tenantUser)->getJson('/api/v1/auto-debit')->assertOk()->assertJsonPath('data.available', false);
@@ -109,8 +109,8 @@ class CardSetupTest extends AutoDebitTestCase
         $this->cardPaid($ref);
 
         $body = json_encode(['event' => 'charge.success', 'data' => ['reference' => $ref]]);
-        $this->call('POST', '/api/v1/webhooks/paystack', [], [], [], [
-            'CONTENT_TYPE' => 'application/json', 'HTTP_X_PAYSTACK_SIGNATURE' => hash_hmac('sha512', $body, 'sk_test_secret'),
+        $this->call('POST', '/api/v1/webhooks/paystack/'.World::paystackToken('org_test'), [], [], [], [
+            'CONTENT_TYPE' => 'application/json', 'HTTP_X_PAYSTACK_SIGNATURE' => hash_hmac('sha512', $body, World::paystackSecret('org_test')),
         ], $body)->assertOk();
 
         $this->assertSame(1, AutoDebitMandate::query()->where('status', 'active')->count());

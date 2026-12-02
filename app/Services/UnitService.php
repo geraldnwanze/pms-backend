@@ -16,6 +16,9 @@ class UnitService extends CrudService
     {
         $data = parent::prepareForCreate($user, $data);
 
+        // The plan decides how many units this organization may hold.
+        app(PlanService::class)->assertCanAddUnits();
+
         // Keep the denormalised propertyId in step with the chosen building.
         if (empty($data['propertyId']) && ! empty($data['buildingId'])) {
             $data['propertyId'] = Building::query()->whereKey($data['buildingId'])->value('propertyId');

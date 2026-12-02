@@ -7,6 +7,7 @@ use App\Models\Payment;
 use App\Services\PaymentService;
 use Tests\PmsTestCase;
 use Tests\Support\FakePaystack;
+use Tests\Support\World;
 
 class PaystackPaymentTest extends PmsTestCase
 {
@@ -15,12 +16,13 @@ class PaystackPaymentTest extends PmsTestCase
         $body = json_encode($event);
         $headers = ['CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json'];
         if ($signature === 'valid') {
-            $headers['HTTP_X_PAYSTACK_SIGNATURE'] = hash_hmac('sha512', $body, 'sk_test_secret');
+            $headers['HTTP_X_PAYSTACK_SIGNATURE'] = hash_hmac('sha512', $body, World::paystackSecret('org_test'));
         } elseif ($signature !== null) {
             $headers['HTTP_X_PAYSTACK_SIGNATURE'] = $signature;
         }
 
-        return $this->call('POST', '/api/v1/webhooks/paystack', [], [], [], $headers, $body);
+        // The customer's own webhook: the URL says whose, the signature is checked with that customer's secret key.
+        return $this->call('POST', '/api/v1/webhooks/paystack/'.World::paystackToken('org_test'), [], [], [], $headers, $body);
     }
 
     /** Start a checkout as the tenant and return the payment row. */
@@ -65,7 +67,7 @@ class PaystackPaymentTest extends PmsTestCase
         $this->paidOnPaystack($payment, 100_000);
         $body = json_encode(['event' => 'charge.success', 'data' => ['reference' => $payment->gatewayReference]]);
 
-        $this->call('POST', '/api/v1/webhooks/paystack', [], [], [], [
+        $this->call('POST', '/api/v1/webhooks/paystack/'.World::paystackToken('org_test'), [], [], [], [
             'CONTENT_TYPE' => 'application/json', 'HTTP_X_PAYSTACK_SIGNATURE' => hash_hmac('sha512', $body, 'sk_attacker'),
         ], $body)->assertUnauthorized();
 
@@ -189,7 +191,7 @@ class PaystackPaymentTest extends PmsTestCase
 
     public function test_checkout_needs_a_configured_gateway(): void
     {
-        config(['services.paystack.secret_key' => null]);
+        $this->w->organization->forceFill(['paystackSecretKey' => null])->save();
 
         $this->as($this->w->tenantUser)
             ->postJson('/api/v1/payments/paystack/initialize', ['invoiceId' => $this->w->invoice->id])

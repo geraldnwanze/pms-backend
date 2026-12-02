@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Console\Concerns\RunsForEachOrganization;
 use App\Console\Concerns\SkipsWhenModuleOff;
 use App\Services\UtilityBillingService;
 use Illuminate\Console\Command;
@@ -10,7 +11,7 @@ use Illuminate\Support\Carbon;
 /** Invoices tenants for the meter use read since each meter was last billed. Runs monthly; safe to re-run. */
 class BillUtilities extends Command
 {
-    use SkipsWhenModuleOff;
+    use RunsForEachOrganization, SkipsWhenModuleOff;
 
     protected $signature = 'pms:bill-utilities
         {--dry-run : Show what would be billed without billing it}

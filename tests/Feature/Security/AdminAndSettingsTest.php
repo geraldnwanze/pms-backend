@@ -7,6 +7,7 @@ use App\Models\Property;
 use App\Models\User;
 use Illuminate\Support\Facades\Broadcast;
 use Tests\PmsTestCase;
+use Tests\Support\World;
 
 class AdminAndSettingsTest extends PmsTestCase
 {
@@ -101,7 +102,7 @@ class AdminAndSettingsTest extends PmsTestCase
     {
         foreach (['/api/v1/rbac', '/api/v1/bootstrap', '/api/v1/integrations', '/api/v1/settings/organization'] as $url) {
             $body = $this->as($this->w->admin)->getJson($url)->getContent();
-            foreach (['sk_test_secret', 'APP_KEY', 'base64:', 'password', 'remember_token'] as $secret) {
+            foreach (['sk_test_secret', World::paystackSecret('org_test'), World::paystackToken('org_test'), 'paystackSecretKey', 'APP_KEY', 'base64:', 'password', 'remember_token'] as $secret) {
                 $this->assertStringNotContainsString($secret, $body, "{$url} leaked {$secret}");
             }
         }
@@ -135,14 +136,24 @@ class AdminAndSettingsTest extends PmsTestCase
         $this->assertFalse($callback($this->w->tenantUser, 'ten_bob'));
     }
 
-    public function test_role_channels_are_only_open_to_that_role(): void
+    public function test_role_channels_are_only_open_to_that_role_in_that_organization(): void
     {
-        $callback = $this->channel('notifications.role.{role}');
+        $callback = $this->channel('notifications.org.{organization}.role.{role}');
+        $org = $this->w->organization->id;
 
-        $this->assertTrue($callback($this->w->financeA, 'finance'));
-        $this->assertFalse($callback($this->w->ownerA, 'finance'));
-        $this->assertFalse($callback($this->w->tenantUser, 'admin'));
-        $this->assertFalse($callback($this->w->stranger, 'admin'));
+        $this->assertTrue($callback($this->w->financeA, $org, 'finance'));
+        $this->assertFalse($callback($this->w->ownerA, $org, 'finance'));
+        $this->assertFalse($callback($this->w->tenantUser, $org, 'admin'));
+        $this->assertFalse($callback($this->w->stranger, $org, 'admin'));
+        $this->assertFalse($callback($this->w->financeA, 'org_someone_else', 'finance'), 'the right role in another customer\'s organization');
+    }
+
+    public function test_the_organization_wide_channel_is_only_open_to_that_organizations_people(): void
+    {
+        $callback = $this->channel('notifications.org.{organization}.all');
+
+        $this->assertTrue($callback($this->w->tenantUser, $this->w->organization->id));
+        $this->assertFalse($callback($this->w->tenantUser, 'org_someone_else'));
     }
 
     public function test_the_broadcast_auth_endpoint_requires_a_login(): void

@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Console\Concerns\RunsForEachOrganization;
 use App\Console\Concerns\SkipsWhenModuleOff;
 use App\Services\AutoDebitService;
 use Illuminate\Console\Command;
@@ -13,7 +14,7 @@ use Illuminate\Support\Carbon;
  */
 class RunAutoDebit extends Command
 {
-    use SkipsWhenModuleOff;
+    use RunsForEachOrganization, SkipsWhenModuleOff;
 
     protected $signature = 'pms:auto-debit
         {--dry-run : List what would be charged without charging anything}

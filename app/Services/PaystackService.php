@@ -2,12 +2,17 @@
 
 namespace App\Services;
 
+use App\Models\AutoDebitSetup;
+use App\Models\BillingCharge;
 use App\Models\Invoice;
+use App\Models\Organization;
 use App\Models\Payment;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Support\FrontendUrl;
 use App\Support\Modules;
+use App\Support\Tenancy;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -30,14 +35,68 @@ class PaystackService
         private NotificationService $notifications,
     ) {}
 
+    /** True for the instance made by {@see self::platform()}: it uses the platform's own account, not a customer's. */
+    private bool $platformAccount = false;
+
+    /**
+     * The platform's own Paystack account (`PAYSTACK_*` in the server's config). It is for what customers pay *us* (their
+     * subscriptions) and nothing else: a customer's rent is never collected into it.
+     */
+    public function platform(): static
+    {
+        $clone = clone $this;
+        $clone->platformAccount = true;
+
+        return $clone;
+    }
+
+    /** Whether Paystack can be used: for the platform instance, its configured keys; otherwise the keys the customer has connected. */
     public function configured(): bool
     {
         return filled($this->secret());
     }
 
+    /**
+     * The secret key in use. Read from the stored row on every call (not remembered), so a key that was just connected, changed or
+     * removed is the one used straight away, and one service can serve several customers in turn. There is deliberately no fallback to
+     * the platform's key: a customer who has not connected Paystack has no online payments.
+     */
     private function secret(): ?string
     {
-        return config('services.paystack.secret_key');
+        if ($this->platformAccount) {
+            return config('services.paystack.secret_key');
+        }
+
+        $id = app(Tenancy::class)->id();
+        if ($id === null) {
+            return null;
+        }
+
+        try {
+            return Organization::query()->whereKey($id)->value('paystackSecretKey');
+        } catch (DecryptException $e) {
+            Log::error('Paystack: the stored secret key could not be decrypted (was the app key changed?)', ['organization' => $id]);
+
+            return null;
+        }
+    }
+
+    /**
+     * Check a secret key with Paystack before it is kept. Never logs or returns the key.
+     *
+     * @return array{ok:bool,message:?string}
+     */
+    public function probe(string $secret): array
+    {
+        try {
+            $response = Http::baseUrl(rtrim((string) config('services.paystack.base_url'), '/'))->withToken($secret)->acceptJson()->timeout(15)->get('/balance');
+        } catch (ConnectionException) {
+            return ['ok' => false, 'message' => 'We could not reach Paystack to check the key. Try again in a moment.'];
+        }
+
+        return $response->ok() && $response->json('status')
+            ? ['ok' => true, 'message' => null]
+            : ['ok' => false, 'message' => 'Paystack did not accept that secret key.'];
     }
 
     private function api()
@@ -203,10 +262,29 @@ class PaystackService
      * Process a Paystack webhook. Throws on a bad signature so the caller can
      * return 401; otherwise handles `charge.success` and returns quietly.
      */
-    public function handleWebhook(string $rawBody, ?string $signature): void
+    /**
+     * Handle a Paystack webhook.
+     *
+     * With a `$token` it is a customer's own webhook (the URL they give Paystack carries it), verified with that customer's secret
+     * key and only ever concerning that customer's rent. Without one it is the platform account's: verified with the platform's key,
+     * it settles subscription payments, and rent only for a customer that is still using the platform's keys from before customers had
+     * their own. Rent for anyone else is refused here, because it belongs on their own webhook.
+     */
+    public function handleWebhook(string $rawBody, ?string $signature, ?string $token = null): void
     {
-        $expected = hash_hmac('sha512', $rawBody, (string) $this->secret());
-        abort_unless($signature && hash_equals($expected, $signature), 401, 'Invalid signature.');
+        $tenancy = app(Tenancy::class);
+        $customer = null;
+
+        if ($token !== null) {
+            $customer = $tenancy->withoutScope(fn () => Organization::query()->where('paystackWebhookToken', $token)->first());
+            abort_if($customer === null || ! $customer->hasPaystack(), 404);
+            $secret = (string) $customer->paystackSecretKey;
+        } else {
+            $secret = (string) config('services.paystack.secret_key');
+        }
+
+        $expected = hash_hmac('sha512', $rawBody, $secret);
+        abort_unless($secret !== '' && $signature && hash_equals($expected, $signature), 401, 'Invalid signature.');
 
         $event = json_decode($rawBody, true) ?: [];
         if (($event['event'] ?? null) !== 'charge.success') {
@@ -218,14 +296,54 @@ class PaystackService
             return;
         }
 
-        try {
-            if (AutoDebitService::isSetupReference($reference)) {
-                app(AutoDebitService::class)->completeSetup($reference);
+        $billing = SubscriptionService::isBillingReference($reference);
+
+        // A customer's own account never carries our subscription charges, and the platform's carries rent only by the old arrangement.
+        if ($customer && $billing) {
+            Log::info('Paystack webhook: a subscription reference arrived on a customer webhook, ignored', ['reference' => $reference]);
+
+            return;
+        }
+
+        // Nobody is signed in on a webhook. The reference says whose payment it is; act for that organization only.
+        $organizationId = $customer?->id ?? $tenancy->withoutScope(fn () => match (true) {
+            AutoDebitService::isSetupReference($reference) => AutoDebitSetup::query()->where('reference', $reference)->value('organizationId'),
+            $billing => BillingCharge::query()->where('reference', $reference)->value('organizationId'),
+            default => Payment::query()->where('gatewayReference', $reference)->value('organizationId'),
+        });
+
+        if (! $organizationId) {
+            Log::info('Paystack webhook: unknown reference', ['reference' => $reference]);
+
+            return;
+        }
+
+        if (! $customer && ! $billing) {
+            $owner = Organization::query()->find($organizationId);
+            if (! $owner?->usesPlatformPaystackKeys()) {
+                Log::warning('Paystack webhook: rent for a customer with its own Paystack keys arrived on the platform webhook, ignored', ['reference' => $reference, 'organization' => $organizationId]);
 
                 return;
             }
+        }
 
-            $this->verify($reference);
+        try {
+            $tenancy->run($organizationId, function () use ($reference, $billing) {
+                if (AutoDebitService::isSetupReference($reference)) {
+                    app(AutoDebitService::class)->completeSetup($reference);
+
+                    return;
+                }
+
+                // The customer's own subscription payment to us, not a tenant's rent.
+                if ($billing) {
+                    app(SubscriptionService::class)->complete($reference);
+
+                    return;
+                }
+
+                $this->verify($reference);
+            });
         } catch (\Throwable $e) {
             // Unknown reference (e.g. a transaction started elsewhere) — log, don't fail the webhook.
             Log::info('Paystack webhook: could not settle', ['reference' => $reference, 'error' => $e->getMessage()]);
@@ -241,7 +359,7 @@ class PaystackService
      * @param  array<int,string>|null  $channels
      * @return array{ok:bool,authorizationUrl:?string,message:?string}
      */
-    public function startTransaction(string $email, int $amountKobo, string $reference, array $metadata = [], ?array $channels = null): array
+    public function startTransaction(string $email, int $amountKobo, string $reference, array $metadata = [], ?array $channels = null, ?string $callbackPath = null): array
     {
         abort_unless($this->configured(), 503, 'Online payments are not configured.');
 
@@ -250,7 +368,7 @@ class PaystackService
             'amount' => $amountKobo,
             'currency' => 'NGN',
             'reference' => $reference,
-            'callback_url' => FrontendUrl::to((string) config('services.paystack.callback_path')),
+            'callback_url' => FrontendUrl::to($callbackPath ?? (string) config('services.paystack.callback_path')),
             'channels' => $channels,
             'metadata' => $metadata,
         ], fn ($v) => $v !== null));

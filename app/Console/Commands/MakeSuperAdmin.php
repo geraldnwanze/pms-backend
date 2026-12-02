@@ -2,9 +2,11 @@
 
 namespace App\Console\Commands;
 
+use App\Models\Organization;
 use App\Models\PropertyMember;
 use App\Models\User;
 use App\Services\AuditService;
+use App\Support\Tenancy;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
@@ -12,8 +14,9 @@ use Illuminate\Support\Str;
 
 /**
  * Creates a superadmin, promotes an existing account to one, or (with --revoke) takes the role away again. This is the only way
- * to change who is one: the app's own screens cannot, on purpose, so that the one role that switches platform modules on and off
- * is managed by whoever runs the server.
+ * to change who is one afterwards: the app's own screens cannot, on purpose, so that the one role that switches an organization's
+ * modules on and off is managed by whoever runs the server. (Whoever signs an organization up starts as its superadmin.)
+ * Each organization has its own superadmins; a new one is created in the organization named by --organization.
  */
 class MakeSuperAdmin extends Command
 {
@@ -21,6 +24,7 @@ class MakeSuperAdmin extends Command
         {email : The account\'s email address}
         {--name= : The name, for a new account}
         {--password= : The password, for a new account (it is visible in your shell history; leave it out to be asked)}
+        {--organization= : The organization (id or slug) a new superadmin belongs to; optional while there is only one}
         {--revoke : Take the superadmin role away from this account instead}
         {--to=admin : With --revoke, the role the account goes back to: admin or user}
         {--force : Do not ask before promoting or revoking}';
@@ -37,10 +41,14 @@ class MakeSuperAdmin extends Command
             return self::FAILURE;
         }
 
-        $user = User::query()->where('email', $email)->first();
+        $tenancy = app(Tenancy::class);
+
+        // Run by the operator, not by anyone's session, so the account is looked for across organizations,
+        // then everything else is done inside the account's own organization.
+        $user = $tenancy->withoutScope(fn () => User::query()->where('email', $email)->first());
 
         if ($this->option('revoke')) {
-            return $this->revoke($user, $email, $audit);
+            return $tenancy->run($user?->organization, fn () => $this->revoke($user, $email, $audit));
         }
         if ($this->option('to') !== 'admin') {
             $this->error('--to only goes with --revoke.');
@@ -48,7 +56,36 @@ class MakeSuperAdmin extends Command
             return self::FAILURE;
         }
 
-        return $user ? $this->promote($user, $audit) : $this->create($email, $audit);
+        if ($user) {
+            return $tenancy->run($user->organization, fn () => $this->promote($user, $audit));
+        }
+
+        $organization = $this->organizationToCreateIn();
+
+        return $organization ? $tenancy->run($organization, fn () => $this->create($email, $audit)) : self::FAILURE;
+    }
+
+    private function organizationToCreateIn(): ?Organization
+    {
+        $given = $this->option('organization');
+
+        if ($given !== null) {
+            $found = Organization::query()->where('id', $given)->orWhere('slug', $given)->first();
+            if (! $found) {
+                $this->error("There is no organization \"{$given}\".");
+            }
+
+            return $found;
+        }
+
+        $all = Organization::query()->limit(2)->get();
+        if ($all->count() !== 1) {
+            $this->error($all->isEmpty() ? 'There is no organization yet to create the account in.' : 'There is more than one organization: say which with --organization=<id or slug>.');
+
+            return null;
+        }
+
+        return $all->first();
     }
 
     private function revoke(?User $user, string $email, AuditService $audit): int

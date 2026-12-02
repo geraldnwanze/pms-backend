@@ -4,11 +4,13 @@ namespace Database\Seeders;
 
 use App\Models\Invoice;
 use App\Models\Lease;
+use App\Models\Organization;
 use App\Models\Property;
 use App\Models\PropertyMember;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Support\Collections;
+use App\Support\Tenancy;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
@@ -48,7 +50,75 @@ class DatabaseSeeder extends Seeder
     /** The demo finance officer works across the whole portfolio, so every payment awaiting verification reaches them. */
     private const FINANCE_USERS = ['finance_1'];
 
+    /**
+     * Seed the demo dataset into one organization. Called with an organization set (the demo reset), it re-seeds that
+     * organization only; called on its own (`db:seed`) it seeds the "demo" organization, creating it first.
+     */
     public function run(): void
+    {
+        $tenancy = app(Tenancy::class);
+
+        if ($tenancy->current()) {
+            $this->seedOrganization();
+
+            return;
+        }
+
+        $organization = Organization::query()->firstOrCreate(['id' => 'org_demo'], [
+            'name' => 'EstateHub Demo',
+            'slug' => 'estatehub-demo',
+            'status' => Organization::ACTIVE,
+            'settings' => ['organization' => ['name' => 'EstateHub Demo']],
+            'modules' => ['disabled' => []],
+            'plan' => 'enterprise',
+            'subscribedAt' => now()->toIso8601String(),
+            'createdAt' => now()->toIso8601String(),
+        ] + $this->demoPaystack());
+
+        $tenancy->run($organization, fn () => $this->seedOrganization());
+
+        // The demo's platform operator belongs to no customer, so it is made outside any of them.
+        $tenancy->run(null, fn () => $this->seedOperator());
+    }
+
+    /** A platform operator for development: signs in like anyone and lands in the platform console. */
+    private function seedOperator(): void
+    {
+        User::query()->updateOrCreate(['id' => 'operator_1'], [
+            'name' => 'Ola Operator',
+            'email' => 'operator@test.com',
+            'role' => 'operator',
+            'organizationId' => null,
+            'password' => Hash::make('password'),
+            'avatarColor' => '#334155',
+            'status' => 'active',
+            'twoFactorEnabled' => false,
+            'emailVerifiedAt' => now()->toIso8601String(),
+            'title' => 'Platform operator',
+        ]);
+
+        $this->command?->info('  operator         1 account');
+    }
+
+    /**
+     * The demo organization collects rent with the server's own Paystack keys when it has some (so online payments work out of the box in
+     * development). Real customers connect their own; nothing falls back to the platform's account.
+     *
+     * @return array<string,mixed>
+     */
+    private function demoPaystack(): array
+    {
+        $secret = config('services.paystack.secret_key');
+
+        return blank($secret) ? [] : [
+            'paystackPublicKey' => config('services.paystack.public_key'),
+            'paystackSecretKey' => $secret,
+            'paystackWebhookToken' => Str::random(40),
+            'paystackConnectedAt' => now()->toIso8601String(),
+        ];
+    }
+
+    private function seedOrganization(): void
     {
         $path = database_path('data/seed-data.json');
 

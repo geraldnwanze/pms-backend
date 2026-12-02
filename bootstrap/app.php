@@ -1,12 +1,12 @@
 <?php
 
 use App\Exceptions\ApiExceptionRenderer;
-use App\Http\Middleware\DemoEnvironmentOnly;
 use App\Http\Middleware\EnsureAccountIsActive;
-use App\Http\Middleware\EnsureDemoUser;
 use App\Http\Middleware\EnsureModuleEnabled;
+use App\Http\Middleware\EnsurePlatformOperator;
 use App\Http\Middleware\ForceJsonResponse;
-use App\Http\Middleware\ResolveDemoUser;
+use App\Http\Middleware\RequireCaptcha;
+use App\Http\Middleware\SetOrganizationContext;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -24,23 +24,21 @@ return Application::configure(basePath: dirname(__DIR__))
     // guarded by Sanctum. Channel authorization lives in routes/channels.php.
     ->withBroadcasting(
         __DIR__.'/../routes/channels.php',
-        attributes: ['prefix' => 'api/v1', 'middleware' => ['api', 'auth:sanctum', 'account.active']],
+        attributes: ['prefix' => 'api/v1', 'middleware' => ['api', 'auth:sanctum', 'account.active', 'org']],
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->api(prepend: [
             ForceJsonResponse::class,
+            // Every API request starts acting for no organization, before the token is even read; `org` (after sign-in) sets it.
+            SetOrganizationContext::class.':none',
         ]);
 
-        // Legacy demo auth (X-User-Id header) for the old /api/* snapshot endpoints.
-        // These are opt-in per route group (see routes/api.php) and local-only —
-        // never global: a global resolver let any caller, even one holding a valid
-        // Sanctum token, override `$request->user()` on /api/v1 with a bare user id.
         $middleware->alias([
             'account.active' => EnsureAccountIsActive::class,
             'module' => EnsureModuleEnabled::class,
-            'demo.only' => DemoEnvironmentOnly::class,
-            'demo.resolve' => ResolveDemoUser::class,
-            'demo.auth' => EnsureDemoUser::class,
+            'captcha' => RequireCaptcha::class,
+            'org' => SetOrganizationContext::class,
+            'platform' => EnsurePlatformOperator::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

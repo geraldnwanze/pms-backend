@@ -9,6 +9,7 @@ use App\Models\Payment;
 use App\Services\AutoDebitService;
 use App\Services\PaymentService;
 use App\Services\PaystackService;
+use App\Support\Tenancy;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -114,8 +115,9 @@ class PaymentController extends Controller
     {
         abort_unless($request->hasValidSignature(), 403, 'This link has expired.');
 
+        // The signature is the credential and nobody is signed in, so the payment is looked up across organizations.
         /** @var Payment $payment */
-        $payment = Payment::query()->findOrFail($id);
+        $payment = app(Tenancy::class)->withoutScope(fn () => Payment::query()->findOrFail($id));
         abort_unless($payment->receiptPath && Storage::disk('local')->exists($payment->receiptPath), 404);
 
         // The type comes from our own extension map, never from sniffing the bytes, and the file can't
