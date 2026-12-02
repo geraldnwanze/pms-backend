@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Building;
 use App\Models\Lease;
+use App\Models\Tenant;
 use App\Models\Unit;
 use App\Models\User;
 use App\Support\ImageStore;
@@ -31,6 +32,7 @@ class UnitService extends CrudService
         );
 
         $this->assertBuildingInProperty($data['buildingId'] ?? null, $data['propertyId'] ?? null);
+        $this->assertLevyPayerExists($data['levyPayerId'] ?? null);
 
         $data['photos'] = ImageStore::persistAll($data['photos'] ?? [], self::PHOTO_DIR);
 
@@ -41,6 +43,7 @@ class UnitService extends CrudService
     {
         $this->forbidReparenting($record, $data);
         $this->assertBuildingInProperty($data['buildingId'] ?? null, $record->propertyId);
+        $this->assertLevyPayerExists($data['levyPayerId'] ?? null);
 
         // A unit someone is renting is not "available": end the lease first (that is what frees the unit).
         abort_if(
@@ -66,6 +69,12 @@ class UnitService extends CrudService
     }
 
     /** A unit's building must sit inside the unit's own property (no attaching units to someone else's block). */
+    /** The person a unit's levy is addressed to must be one of this organization's own people (the lookup is organization-scoped). */
+    private function assertLevyPayerExists(?string $tenantId): void
+    {
+        abort_if($tenantId !== null && $tenantId !== '' && ! Tenant::query()->whereKey($tenantId)->exists(), 422, 'The person named to pay this unit\'s levy does not exist.');
+    }
+
     private function assertBuildingInProperty(?string $buildingId, ?string $propertyId): void
     {
         if ($buildingId === null || $propertyId === null) {

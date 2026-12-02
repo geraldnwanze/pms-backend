@@ -219,6 +219,25 @@ An email that belongs to a customer's account cannot be turned into an operator.
 
 
 
+### Service charges and levies
+
+Recurring charges an estate or building raises on its units (service charge, security, sinking fund), **billed to each unit's owner or occupant and kept apart from rent**. The module
+`levies` ("Service charges & levies") is on for Growth and above, and can be switched off like any other.
+
+- **A charge** belongs to a property (`/api/v1/levy-charges`, managed by admin, manager and finance; owners may read). It names how each unit's share is worked out, always as a **yearly**
+  figure (like rent): `flat` (the same for every unit), `per-sqm` (an amount per square metre), `by-type` (an amount per unit type), `budget` (a whole-estate budget shared out by floor area,
+  to the naira: the few naira left over go to the largest remainders, ties by id, so a re-run gives the same split) or `unit-figure` (each unit's own `serviceCharge`). It also has a
+  cycle (monthly, quarterly, half-yearly, yearly), a start date and an optional end date, and can be switched off. A charge that has invoices cannot be deleted, only switched off.
+- **The daily run** `pms:generate-levies` (06:10, for every customer in good standing, safe to re-run, `--dry-run` and `--date`) raises **one invoice per unit per period**. Periods run from the
+  charge's own start date; one is invoiced once it is two weeks away or under way, due on its first day; periods already over are never back-billed; a part-period at the end is prorated by
+  days. The database refuses a second invoice for the same charge, unit and period.
+- **Who is billed:** the person named on the unit (`levyPayerId`, one of the customer's own people, so an owner who lives there can be billed), otherwise the tenant of its current lease. A
+  unit with neither is reported and left out, never billed to a guess. `levyExempt` units are never levied.
+- **Levy invoices** carry `kind = levy`, the charge, and **no lease**, so payment, late fees, reminders and the tenant's invoice list work on them as on any other invoice.
+- **No double billing:** a charge on `unit-figure` (or one marked `replacesServiceCharge`) takes the units' service charge off the rent invoices of that property while it is on, and hands it
+  back when it is switched off or the module is.
+- **Preview:** `GET /api/v1/levy-charges/{id}/preview` shows what the next period would bill, unit by unit, with the payer and the units that have nobody to bill. It bills nothing.
+
 ### Team membership & invitations
 
 ```

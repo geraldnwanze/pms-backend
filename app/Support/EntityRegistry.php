@@ -13,6 +13,7 @@ use App\Services\InspectionService;
 use App\Services\InvoiceService;
 use App\Services\LeadService;
 use App\Services\LeaseService;
+use App\Services\LevyChargeService;
 use App\Services\ListingService;
 use App\Services\MaintenanceService;
 use App\Services\MessageService;
@@ -67,6 +68,7 @@ class EntityRegistry
             'audit' => self::e(Models\AuditLog::class, AuditQueryService::class),
             'tasks' => self::e(Models\TaskItem::class, TaskService::class),
             'events' => self::e(Models\CalendarEvent::class, CalendarService::class),
+            'levy-charges' => self::e(Models\LevyCharge::class, LevyChargeService::class),
             'users' => self::e(Models\User::class, UserService::class),
         ];
     }

@@ -145,7 +145,7 @@ class InvoiceGenerationService
      * This period's share of an annual amount. Full periods are cut from the running total (so a year of monthly
      * shares sums exactly to the annual figure); a part-period is the proportion of its days.
      */
-    private function shareOf(int $annual, array $period): int
+    public static function shareOf(int $annual, array $period): int
     {
         if ($period['partial']) {
             return (int) round($annual * $period['months'] / 12 * $period['fraction']);
@@ -166,7 +166,8 @@ class InvoiceGenerationService
 
         $label = $period['start']->format('j M Y').' to '.$period['end']->format('j M Y');
         $rent = $this->shareOf((int) $lease->rent, $period);
-        $service = $this->shareOf((int) $unit->serviceCharge, $period);
+        // A charge that has taken over the unit's service charge bills it instead (see LevyBillingService), so it is not billed twice.
+        $service = app(LevyBillingService::class)->takesOverServiceCharge($unit->propertyId) ? 0 : $this->shareOf((int) $unit->serviceCharge, $period);
 
         $items = [['id' => 'li_'.Str::lower(Str::random(10)), 'description' => "Rent, {$label}", 'type' => 'rent', 'amount' => $rent]];
         if ($service > 0) {
