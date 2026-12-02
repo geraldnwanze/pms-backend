@@ -2,14 +2,7 @@
 
 API and persistence layer for the [PMS Next.js frontend](../../nextjs/pms-frontend).
 
-Two APIs live here:
-
-| API | Auth | Purpose |
-|---|---|---|
-| **`/api/v1/*`** | Sanctum bearer tokens | The REST API the Next.js SPA uses — RBAC, service layer, validation, standard envelopes. |
-| **`/api/*`** (legacy) | `X-User-Id` header | Original snapshot `bootstrap` + `sync`. Superseded by v1; kept for reference. |
-
-Both run against the same Postgres database and the same Eloquent models.
+The API is under **`/api/v1/*`**: Sanctum bearer tokens, RBAC, a service layer, validation and one response envelope. It runs against Postgres.
 
 ## Setup
 
@@ -36,6 +29,22 @@ frontend's own generator via `npm run dump:seed` there.
 ---
 
 ## v1 API
+
+### API documentation (Swagger-style)
+
+[Scramble](https://scramble.dedoc.co) generates interactive OpenAPI docs from the routes, validation rules and controllers, so they stay
+in step with the code. With the app running in the `local` environment:
+
+- **`/docs/api`** — the browsable documentation, with a "Send API Request" panel (paste a Sanctum token as the bearer token);
+- **`/docs/api.json`** — the OpenAPI 3.1 document, or `php artisan scramble:export` to write it to `api.json` (git-ignored).
+
+Outside `local` both return `403`. A staging copy can turn them on with `API_DOCS_PUBLIC=true` (the `viewApiDocs` gate in
+`AppServiceProvider` reads it); leave it off wherever the API is public. Where they are on, `php artisan scramble:cache` stores the
+generated document so the page opens fast (re-run it after each deploy; `scramble:clear` removes it). Only the v1 API is
+documented (`config/scramble.php`): endpoints behind `auth:sanctum` show as needing a bearer token and the rest (sign-in, register, webhooks)
+as public. Generating the document inspects the models, so **the database must be running**. The generic resources (properties, units, tenants,
+…) share one controller, so their bodies are described generally, but each route has its own title, the roles allowed to read or change
+it (from `config/rbac.php`) and its module (`app/Support/EntityDocs.php`). `tests/Feature/Docs` checks that every v1 route appears in the spec.
 
 ### Request / response shape
 
@@ -77,6 +86,138 @@ property data. Access comes from **`property_members`**: create a property
 (you become its `owner`) or accept an invitation. Password-reset mail uses
 `MAIL_MAILER=log`; the `reset_url` (`FRONTEND_URL/reset-password`) is returned
 in the response in local/testing so the flow works without SMTP.
+
+### Bot protection ("I'm not a robot")
+
+Sign-in, register, forgot-password and reset-password can require a Cloudflare Turnstile check. It is **off** unless `TURNSTILE_ENABLED=true`; once on, a request
+without a `captchaToken`, or with one Cloudflare does not confirm, is refused with `422` (`errors.captchaToken`). It fails **closed**: if Cloudflare cannot
+be reached, answers with an error, or the secret key is missing, the request is refused rather than let through.
+
+```env
+TURNSTILE_ENABLED=true
+TURNSTILE_SITE_KEY=...     # public: sent to the page so it can draw the widget
+TURNSTILE_SECRET_KEY=...   # private: only ever sent to Cloudflare
+```
+
+Create a free Turnstile widget (Managed mode) in the Cloudflare dashboard (Turnstile) and list your domains there. For local work Cloudflare publishes
+test keys that always pass (`1x00000000000000000000AA` / `1x0000000000000000000000000000000AA`); they are listed, commented out, in `.env.example` and are set in a fresh dev
+`.env`. Never ship them.
+
+- `GET /api/v1/auth/captcha` — `{ enabled, siteKey }`, so the app learns whether to show the widget (and which key) from the server: changing keys or
+  switching it on needs no frontend rebuild. The secret is never returned.
+- The challenge is checked **before** the password, so a refusal says nothing about whether the password was right, and the existing throttles still apply.
+- Not asked for: the local-only passwordless demo sign-in (it is refused outside local anyway), and verify-email, which already needs an
+  emailed secret token. Signed-in requests are never asked.
+- Tests run with it off (`phpunit.xml`); `tests/Feature/Security/CaptchaTest.php` turns it on and fakes Cloudflare.
+
+### Customers (organizations) — multi-tenancy
+
+The app hosts many customers. An **organization** is one customer account; everything it owns carries an `organizationId`, and a request, queued job
+or scheduled command acts for **one** organization at a time (`App\Support\Tenancy`).
+
+- **Isolation is enforced in the models**, not left to each query: every customer-owned model uses `BelongsToOrganization` (a global scope, plus the
+  organization stamped on create). With no organization set, those models read as empty and refuse writes: forgetting to set one fails closed. A client
+  can send any `organizationId` it likes; it is ignored, and a row's owner can never be changed.
+- **Who acts for which organization:** the `org` middleware sets it from the signed-in user; every API request starts with none (before the token is read).
+  Queued jobs, broadcasts and queued mail carry it in their payload and get it back in the worker. Scheduled commands run once per active organization
+  (`RunsForEachOrganization`), so each uses its own settings and module switches; a suspended organization is skipped and locked out.
+- **Per organization:** the profile and integration switches (`organizations.settings`) and the module switches (`organizations.modules`), the
+  superadmin who runs them, and the live-notification channels (`notifications.org.{id}.role.{role}` and `.all`).
+- **Sign-up:** `POST /auth/register` with `organizationName` opens a new organization and makes that person its superadmin. An address that already has a
+  property invitation waiting may leave the name out and joins the organization that invited it. One email is one account, in one organization: an address
+  with an account elsewhere cannot be invited.
+- **Platform operator tools:** `php artisan pms:make-superadmin <email> --organization=<id|slug>`; `php artisan db:seed` seeds a demo organization (`org_demo`).
+  The webhook and the signed receipt link find their organization from the payment itself.
+- **Proof:** `tests/Feature/Tenancy/IsolationTest.php` takes the position of a second customer and tries to list, read, change and delete the first one's rows for every
+  resource, through the bootstrap, settings, modules, queues, webhooks and scheduled commands, and checks the guards themselves (every model is scoped).
+
+### Plans, unit limits and the trial
+
+What a customer can buy lives in `config/plans.php` (prices and caps there are **placeholders**: edit them, nothing else needs to move). A plan caps the
+**units** an organization may hold and lists the **modules** it includes. Defaults: Starter (10 units, no Reports, Auto-debit, Payouts or Leasing), Growth (50),
+Scale (200) and Enterprise (no cap, by arrangement).
+
+- **Trial:** a new organization starts on a 14-day trial of Growth (`plans.trial`). While it runs, that plan's cap and modules apply. When it ends without a
+  subscription the account keeps working with what it has (reading, editing, tenants paying) but **cannot add units** (HTTP 402 with the reason).
+- **States** (`Organization::planState()`): `trialing`, `subscribed` (paying, or activated by hand) or `expired` (trial over, or no plan).
+- **Cap:** enforced where units are created (`UnitService`), counting only that organization's units. Deleting a unit frees room.
+- **Modules follow the plan:** a module the plan lacks is off whatever its switch says, cannot be switched on (422, naming the plan that has it), and its scheduled
+  work pauses. Upgrading brings it back with the switch as it was.
+- **Endpoints:** `GET /api/v1/plans` (public catalogue, for a pricing page), `GET /api/v1/billing` (the plan, usage and trial; administrators), `PUT
+  /api/v1/billing/plan` (the account's superadmin, **only while on the trial**: it is the plan that will be paid for afterwards; it refuses a plan smaller than
+  the units already held, and Enterprise). Once the trial is over or the account is subscribed the button stops working: changing plan is billing's job.
+  Administrators are also sent `plan` in the bootstrap.
+- **Operator:** `php artisan pms:set-plan <org id|slug> <plan> [--paid | --trial-days=N]` puts an organization on a plan, marks it subscribed (paid, or activated
+  by hand), or restarts its trial. Organizations that existed before plans are moved to Enterprise, subscribed, so nothing they use stops.
+
+### Subscriptions (monthly, by card)
+
+Customers pay for a plan monthly, by card, through Paystack. It uses the platform's own Paystack account (`PAYSTACK_*`); tenants' rent will move to each
+customer's own keys separately.
+
+- **Paying:** `POST /billing/subscribe {plan}` starts Paystack's hosted checkout for the first month (card only) and returns its URL; Paystack sends the customer
+  to `/billing/callback?reference=…`, where the app calls `POST /billing/verify`. The webhook (`charge.success`) does the same if they never come back. The amount
+  Paystack took must equal what was asked for. The card **token** is kept encrypted and never serialised; the card number is never seen.
+- **Each month:** `php artisan pms:bill-subscriptions` (daily, 05:30) charges the saved card on the due date. One reference per subscription, period and attempt, so
+  re-running never charges twice; a charge whose answer is lost (timeout) is **not** counted as a failure and is settled by asking Paystack, never by charging again.
+- **When it fails** (`config/plans.php` → `billing`): retried 1, 3 and 5 days after the due date; the account is **past due** (nothing taken away); after 7 days
+  **lapsed** (cannot add units); after 14 days **suspended** for non-payment: everyone but the superadmin is locked out, and the superadmin can sign in and reach
+  only the billing screens (everything else answers 402). Replacing the card (`POST /billing/card`, a ₦50 check that is refunded) also charges the overdue month,
+  and a successful payment restores the account at once. Days are calendar days after the due date, so the hour of the daily run never matters.
+- **Changing plan:** a bigger plan is charged in full now and starts a new month (nothing is credited for days left); a smaller one takes effect at the next
+  renewal (dropped, with a notice, if the units no longer fit by then). `POST /billing/cancel` stops renewal at the end of the paid month; `POST /billing/resume`
+  undoes it. After a cancelled month ends the account keeps its data but cannot add units.
+- **Custom arrangements:** an organization marked subscribed by hand (`pms:set-plan --paid`, no subscription of its own) keeps working and cannot subscribe or change
+  plan in the app: that is a conversation, not a button.
+- **Told by:** in-app notifications to the account's superadmin (payment received, failed, ended, plan change not applied, account active again). Email is not wired yet.
+
+### Each customer's own Paystack account (rent)
+
+Tenants' rent is collected into **the customer's own Paystack account**, so the platform never holds it. `PAYSTACK_*` in `.env` is now only the platform's own account,
+used for what customers pay *us* (subscriptions); it is never used for anyone's rent, and there is no fallback to it: a customer with no account connected has no online
+payments (HTTP 503), however the server is configured.
+
+- **Connecting:** the account's superadmin enters the public and secret key on **Integrations** (`PUT /api/v1/integrations/paystack`). The shape is checked (`sk_`/`pk_`,
+  live or test, both the same mode), then the secret is **verified with Paystack itself** before it is kept (nothing is kept if Paystack refuses it or cannot be reached).
+  `GET` tells administrators whether an account is connected, in which mode, and the public key; `DELETE` disconnects. Rate-limited.
+- **The secret key:** stored encrypted (`APP_KEY`), hidden from every model output, never logged, never returned (the screen gets only `sk_live_••••` and the last four
+  characters), and never repeated in an error message. Connecting and disconnecting are audited without the keys.
+- **Webhooks:** each customer gets its own address, `POST /api/v1/webhooks/paystack/{token}`, shown on the Integrations screen to paste into Paystack. The token only says
+  *whose* webhook it is; the signature is then verified with **that customer's secret key**, and the payment is looked up inside that customer only. The platform's own
+  webhook, `POST /api/v1/webhooks/paystack`, verifies with the platform key and settles **subscription** payments; rent arriving there is refused, except for a customer still on
+  the platform's keys from before customers had their own.
+- **Changing accounts:** saved cards (auto-debit) are tokens of the Paystack account that made them. Replacing the keys with a *different* account, or disconnecting, turns every
+  saved card off (revoking it at the old account first) and tells each tenant; re-saving the same account's keys changes nothing.
+- **Existing installs:** customers that existed before this are given the server's current Paystack keys, so how they get paid does not change until they connect their own. The demo
+  organization gets the server's keys too when it has some (development convenience).
+
+### The platform console (operators)
+
+For the people who run the service. A **platform operator** belongs to no customer (`role = operator`, no organization) and is made only from the command line:
+
+```bash
+php artisan pms:make-operator ola@yourcompany.com --name="Ola" --password="at-least-12-characters"   # or leave --password out to be asked
+php artisan pms:make-operator ola@yourcompany.com --revoke                                           # deactivates and signs out everywhere
+```
+
+An email that belongs to a customer's account cannot be turned into an operator. Operators sign in on the normal form (same Turnstile check) and land in `/platform`.
+
+- **What they see:** each customer's *business*: who they are, plan and state (trialing, paying, overdue, restricted, not subscribed), whether they pay and how, how big they are
+  (counts of properties, units, tenants and people) and their own billing history. **Never a customer's data:** no tenants, properties, payments, documents, and never a key or card
+  token. An operator also cannot read or change any customer record through the ordinary API (every such route refuses or answers empty).
+- **Endpoints** (`/api/v1/platform/*`, middleware `platform`; every other role, a customer's superadmin included, gets 403): `overview` (customers by state, monthly recurring revenue,
+  collected in 30 days, signups, who is at risk, trials ending), `organizations` (search, state and status filters, paging), `organizations/{id}`, `activity`, and the actions below.
+- **Actions:** **suspend** (needs a private note; locks everyone in that customer out at once, the owner included, and stops it being charged; unlike an unpaid account there is no way in to
+  pay it away), **restore** (optionally giving more time to pay, because a customer still overdue would be suspended again by the daily run, and it warns if so), **extend trial**,
+  **extend the paid period** (moves the next charge and stops the chasing), and **set plan** (plan only, subscribed by arrangement, or a trial). A customer that pays by card keeps its
+  plan tied to its subscription, so setting its plan is refused.
+- **Logged twice:** in the operators' own log (`platform_actions`: who, what, to which customer; it belongs to no customer and none can reach it) and in the customer's audit trail as
+  "Platform support: …", without saying which operator. The customer's superadmin is also told in the app about restores and extensions.
+
+
+
+
+
 
 ### Team membership & invitations
 
@@ -229,6 +370,41 @@ its scheduled commands use `SkipsWhenModuleOff`, and trim it from any dashboard 
 `tests/Feature/Modules` fail if a registry entry names a resource that does not exist or is claimed twice, or if a gated route is
 missing from the list in `ModuleGatingTest`. The frontend half is in its README.
 
+### Background work: the queue worker and the scheduler
+
+Two processes run beside the web server, and both are needed:
+
+- **Queue worker** — sends every email (they are queued, never sent during a request) and browser push notifications.
+- **Scheduler** — fires the daily and monthly jobs (all times server time): 03:00 prune old failed jobs · 06:00 generate
+  invoices · 06:15 on the 1st bill utilities · 06:30 refresh statuses · 06:45 late fees · 07:00 rent reminders ·
+  07:15 lease-expiry reminders · 07:30 auto-debit. List them with `php artisan schedule:list`.
+
+**Development:** `composer dev` (`php artisan dev`) starts the server, the queue worker, the scheduler, Reverb, logs and
+Vite together. Nothing else to run.
+
+**Anywhere else** (a server, a container) run these two, each kept alive by your process manager. Ready-made files are in
+`deploy/supervisor/pms.conf` and `deploy/systemd/` (copy, then change the paths and user); a container restart policy works too:
+
+```bash
+php artisan queue:work --tries=3 --max-time=3600     # restarts itself hourly; run `php artisan queue:restart` after each deploy
+php artisan schedule:work                            # or a cron line: * * * * * cd /path && php artisan schedule:run
+```
+
+**Is it running?** `php artisan pms:status` shows the last time the scheduler ticked and the last time a worker ran a
+job, plus how many jobs are waiting or failed. It exits 1 if either has been silent for more than three minutes, so a
+monitor or a cron mail can use it. (The scheduler queues a tiny job every minute; a worker running it is the proof.)
+
+**Being told:** every five minutes the scheduler checks the worker. If it has stopped, the superadmins get an in-app
+notification ("The queue worker has stopped"), and another when it is back; they also get one when jobs start failing
+(again only when there are more). The scheduler cannot report on itself, so point an uptime monitor at
+`GET /api/health/background`: it answers 200 while both are beating and 503 when either is not.
+
+**When a job fails:** emails are tried three times, 30 s then 2 min apart (push twice, 30 s apart); after that the job
+stays in `failed_jobs` for a week and a line is written to the log. `php artisan queue:failed` lists them,
+`queue:retry all` runs them again.
+
+A module that is turned off pauses its own scheduled commands (see above); the heartbeat and housekeeping are never paused.
+
 ### Architecture
 
 ```
@@ -254,15 +430,6 @@ Controller → EntityResource → ApiResponses envelope
 
 ---
 
-## Legacy API (`/api/*`)
-
-Unchanged; documents itself in git history. Key routes: `POST /api/login`
-(`{role}`), `GET /api/bootstrap` (full dataset, Redux-slice shape),
-`PUT /api/sync` (snapshot reconcile), `POST /api/reset` (admin re-seed).
-Auth is the `X-User-Id` header (`app/Http/Middleware/ResolveDemoUser.php`).
-
 ## Notes / limitations
 
 - The demo passwordless `{role}` login is gated to `local`/`testing`/`development`.
-- The legacy `/api/sync` is last-write-wins across clients — fine for the demo.
-  The v1 API is the path forward; point the frontend at it to retire the snapshot.

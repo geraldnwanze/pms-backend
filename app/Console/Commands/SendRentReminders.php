@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Console\Concerns\RunsForEachOrganization;
 use App\Console\Concerns\SkipsWhenModuleOff;
 use App\Mail\RentReminderMail;
 use App\Models\Invoice;
@@ -19,7 +20,7 @@ use Illuminate\Support\Facades\Mail;
  */
 class SendRentReminders extends Command
 {
-    use SkipsWhenModuleOff;
+    use RunsForEachOrganization, SkipsWhenModuleOff;
 
     protected $signature = 'pms:rent-reminders {--days=7 : Look-ahead window for "due soon"}';
 

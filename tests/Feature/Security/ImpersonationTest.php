@@ -6,8 +6,9 @@ use App\Models\User;
 use Tests\PmsTestCase;
 
 /**
- * The legacy demo API identified callers by a bare user id (`X-User-Id`, `?as=`, or a bearer token that
- * was just an id). That resolver once ran on every request, so anyone could act as the admin on /api/v1.
+ * A removed demo API identified callers by a bare user id (`X-User-Id`, `?as=`, or a bearer token that
+ * was just an id), and its resolver once ran on every request, so anyone could act as the admin on /api/v1.
+ * These keep both the hole and the API from coming back.
  */
 class ImpersonationTest extends PmsTestCase
 {
@@ -55,19 +56,21 @@ class ImpersonationTest extends PmsTestCase
         $this->get('/api/v1/bootstrap')->assertUnauthorized();
     }
 
-    public function test_the_legacy_demo_api_is_closed_outside_local_environments(): void
+    public function test_the_legacy_demo_api_no_longer_exists_in_any_environment(): void
     {
-        $this->app['env'] = 'production';
+        foreach (['local', 'testing', 'development', 'production'] as $environment) {
+            $this->app['env'] = $environment;
+            $this->withHeader('X-User-Id', $this->w->admin->id);
 
-        $this->getJson('/api/demo-users')->assertNotFound();
-        $this->withHeader('X-User-Id', $this->w->admin->id)->getJson('/api/bootstrap')->assertNotFound();
-        $this->withHeader('X-User-Id', $this->w->admin->id)->putJson('/api/sync', [])->assertNotFound();
-        $this->withHeader('X-User-Id', $this->w->admin->id)->postJson('/api/reset')->assertNotFound();
-    }
-
-    public function test_the_legacy_demo_api_still_works_locally(): void
-    {
-        $this->withHeader('X-User-Id', $this->w->admin->id)->getJson('/api/me')->assertOk();
+            $this->getJson('/api/demo-users')->assertNotFound();
+            $this->postJson('/api/login', ['role' => 'admin'])->assertNotFound();
+            $this->getJson('/api/me')->assertNotFound();
+            $this->getJson('/api/bootstrap')->assertNotFound();
+            $this->putJson('/api/sync', [])->assertNotFound();
+            $this->postJson('/api/reset')->assertNotFound();
+            $this->getJson('/api/users')->assertNotFound();
+            $this->deleteJson('/api/properties/'.$this->w->admin->id)->assertNotFound();
+        }
     }
 
     public function test_passwordless_login_is_disabled_outside_local_environments(): void
@@ -93,11 +96,12 @@ class ImpersonationTest extends PmsTestCase
     {
         $this->postJson('/api/v1/auth/register', [
             'name' => 'Mallory', 'email' => 'mallory@pms.test', 'password' => 'password123', 'password_confirmation' => 'password123',
-            'role' => 'admin',
+            'organizationName' => 'Mallory Estates', 'role' => 'admin',
         ])->assertStatus(422);
 
         $this->postJson('/api/v1/auth/register', [
             'name' => 'Mallory', 'email' => 'mallory@pms.test', 'password' => 'password123', 'password_confirmation' => 'password123',
-        ])->assertCreated()->assertJsonPath('data.user.role', 'user');
+            'organizationName' => 'Mallory Estates',
+        ])->assertCreated()->assertJsonPath('data.user.role', 'superadmin');       // of her own new organization, and no other
     }
 }

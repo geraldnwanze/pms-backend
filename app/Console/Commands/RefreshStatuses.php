@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Console\Concerns\RunsForEachOrganization;
 use App\Services\StatusRefreshService;
 use Illuminate\Console\Command;
 
@@ -12,6 +13,8 @@ use Illuminate\Console\Command;
  */
 class RefreshStatuses extends Command
 {
+    use RunsForEachOrganization;
+
     protected $signature = 'pms:refresh-statuses {--dry-run : Report what would change without changing anything}';
 
     protected $description = 'Mark invoices overdue and leases expiring/expired according to today’s date (daily)';

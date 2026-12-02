@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Console\Concerns\RunsForEachOrganization;
 use App\Console\Concerns\SkipsWhenModuleOff;
 use App\Services\ReminderService;
 use Illuminate\Console\Command;
@@ -13,7 +14,7 @@ use Illuminate\Console\Command;
  */
 class SendLeaseExpiryReminders extends Command
 {
-    use SkipsWhenModuleOff;
+    use RunsForEachOrganization, SkipsWhenModuleOff;
 
     protected $signature = 'pms:lease-expiry-reminders {--days=60 : How many days ahead to warn}';
 

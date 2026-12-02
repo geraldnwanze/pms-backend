@@ -49,11 +49,12 @@ class RateLimitTest extends PmsTestCase
         for ($i = 0; $i < 5; $i++) {
             $this->postJson('/api/v1/auth/register', [
                 'name' => "User {$i}", 'email' => "user{$i}@pms.test", 'password' => 'password123', 'password_confirmation' => 'password123',
+                'organizationName' => "Company {$i}",
             ])->assertCreated();
         }
 
         $this->postJson('/api/v1/auth/register', [
-            'name' => 'Too many', 'email' => 'toomany@pms.test', 'password' => 'password123', 'password_confirmation' => 'password123',
+            'name' => 'Too many', 'email' => 'toomany@pms.test', 'password' => 'password123', 'password_confirmation' => 'password123', 'organizationName' => 'Too Many',
         ])->assertStatus(429);
     }
 

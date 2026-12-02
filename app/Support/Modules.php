@@ -2,7 +2,7 @@
 
 namespace App\Support;
 
-use App\Models\Setting;
+use App\Models\Organization;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
@@ -15,8 +15,8 @@ use InvalidArgumentException;
  * answers "turned off" on its API routes (see EnsureModuleEnabled), is left out of the navigation, and its
  * scheduled work and notifications stop. Its data is kept, so turning it back on restores everything.
  *
- * Only the modules that are OFF are stored (Setting `modules`), so every module — including any added later — is on
- * until a superadmin says otherwise.
+ * Each organization has its own switches. Only the modules that are OFF are stored (on the organization's `modules`
+ * column), so every module — including any added later — is on until its superadmin says otherwise.
  */
 class Modules
 {
@@ -101,9 +101,6 @@ class Modules
         ],
     ];
 
-    /** @var array<int,string>|null the disabled keys, read once per instance */
-    private ?array $disabled = null;
-
     public static function exists(string $key): bool
     {
         return isset(self::DEFINITIONS[$key]);
@@ -127,14 +124,46 @@ class Modules
         return null;
     }
 
+    /** @var array<string,array{disabled:array<int,string>,plan:?string}> what was read so far, by organization id */
+    private array $read = [];
+
     /** @return array<int,string> keys of the modules that are turned off, in registry order */
     public function disabled(): array
     {
-        if ($this->disabled === null) {
-            $this->loadDisabled(Setting::query()->find('modules')?->value['disabled'] ?? []);
+        return $this->stored()['disabled'];
+    }
+
+    /** The organization's plan key (null when none, or when nobody is being acted for). */
+    public function plan(): ?string
+    {
+        return $this->stored()['plan'];
+    }
+
+    /**
+     * One read per organization per instance (one process may act for several in turn), from the stored row rather
+     * than from a copy of it held elsewhere, which could be out of date.
+     *
+     * @return array{disabled:array<int,string>,plan:?string}
+     */
+    private function stored(): array
+    {
+        $id = app(Tenancy::class)->id();
+
+        if ($id === null) {
+            return ['disabled' => [], 'plan' => null];
         }
 
-        return $this->disabled;
+        return $this->read[$id] ??= (function () use ($id) {
+            $row = Organization::query()->whereKey($id)->first(['modules', 'plan']);
+
+            return ['disabled' => $this->inRegistryOrder($row?->modules['disabled'] ?? []), 'plan' => $row?->plan];
+        })();
+    }
+
+    /** Whether the organization's plan includes the module (everything is included when nobody is being acted for). */
+    public function includedInPlan(string $key): bool
+    {
+        return app(Tenancy::class)->id() === null || Plans::includes($this->plan(), $key);
     }
 
     /** A module is on unless it is switched off, or one it needs is. */
@@ -145,7 +174,7 @@ class Modules
         }
 
         $off = $this->disabled();
-        if (in_array($key, $off, true)) {
+        if (in_array($key, $off, true) || ! $this->includedInPlan($key)) {
             return false;
         }
 
@@ -181,6 +210,9 @@ class Modules
                 'requires' => $def['requires'],
                 'dependents' => $this->dependentsOf($key),
                 'enabled' => $this->enabled($key),
+                // Whether the plan includes it, and the cheapest plan that does, for "available on Growth" hints.
+                'included' => $this->includedInPlan($key),
+                'includedIn' => Plans::name(Plans::cheapestWith($key)),
             ];
         }
 
@@ -223,18 +255,21 @@ class Modules
             throw new InvalidArgumentException("Unknown module [{$key}].");
         }
 
+        $organization = app(Tenancy::class)->require();
+
         try {
-            return DB::transaction(function () use ($key, $enabled, $cascade) {
-                // The row has to exist to be locked; two first-ever switches racing each other both just make sure it is there.
-                Setting::query()->insertOrIgnore(['key' => 'modules', 'value' => json_encode(['disabled' => []])]);
-                $row = Setting::query()->lockForUpdate()->findOrFail('modules');
+            return DB::transaction(function () use ($key, $enabled, $cascade, $organization) {
+                $row = Organization::query()->lockForUpdate()->findOrFail($organization->id);
 
                 // Always the list as stored now, under the lock: never one remembered from before it.
-                $this->loadDisabled($row->value['disabled'] ?? []);
-                $off = $this->disabled;
+                $this->read = [];
+                $off = $this->inRegistryOrder($row->modules['disabled'] ?? []);
                 $changed = [];
 
                 if ($enabled) {
+                    if (! $this->includedInPlan($key)) {
+                        throw ValidationException::withMessages(['plan' => [self::DEFINITIONS[$key]['label'].' is not included in your '.(Plans::name($this->plan()) ?? 'current').' plan. It comes with '.(Plans::name(Plans::cheapestWith($key)) ?? 'a larger plan').'.']]);
+                    }
                     $blocked = array_values(array_filter(self::DEFINITIONS[$key]['requires'], fn ($needed) => ! $this->enabled($needed)));
                     if ($blocked !== []) {
                         throw ValidationException::withMessages(['requires' => array_map(
@@ -260,20 +295,24 @@ class Modules
 
                 if ($changed !== []) {
                     // Stored in registry order, so the same set of switches is always the same stored value.
-                    $row->update(['value' => ['disabled' => array_values(array_filter(self::keys(), fn ($k) => in_array($k, $off, true)))]]);
+                    $row->update(['modules' => ['disabled' => array_values(array_filter(self::keys(), fn ($k) => in_array($k, $off, true)))]]);
                 }
 
                 return $changed;
             });
         } finally {
-            $this->disabled = null;                           // the next read sees what is stored now
+            $this->read = [];                                 // the next read sees what is stored now
         }
     }
 
-    /** @param  array<int,string>  $stored */
-    private function loadDisabled(array $stored): void
+    /**
+     * Ignore anything no longer in the registry, and report in registry order.
+     *
+     * @param  array<int,string>  $stored
+     * @return array<int,string>
+     */
+    private function inRegistryOrder(array $stored): array
     {
-        // Ignore anything no longer in the registry, and report in registry order.
-        $this->disabled = array_values(array_filter(self::keys(), fn ($k) => in_array($k, $stored, true)));
+        return array_values(array_filter(self::keys(), fn ($k) => in_array($k, $stored, true)));
     }
 }

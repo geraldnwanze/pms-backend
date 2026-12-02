@@ -18,11 +18,17 @@ use Tests\Support\World;
  */
 class EmailVerificationTest extends PmsTestCase
 {
+    // A new account opens an organization of its own, so the lookups here read users across organizations
+    // (`withoutGlobalScopes`): the test itself is acting for the fixture organization, not for that one.
+
     private function register(string $email = 'newbie@pms.test', string $name = 'Newbie')
     {
+        // An address with an invitation waiting joins the organization that sent it; any other opens an organization of its own.
+        $invited = PropertyMember::query()->where('status', 'invited')->where('email', $email)->exists();
+
         return $this->postJson('/api/v1/auth/register', [
             'name' => $name, 'email' => $email, 'password' => 'password123', 'password_confirmation' => 'password123',
-        ]);
+        ] + ($invited ? [] : ['organizationName' => 'Newbie Estates']));
     }
 
     /** @return array{0:string,1:string,2:string} id of the new account, its bearer token, and the emailed verify token */
@@ -36,7 +42,7 @@ class EmailVerificationTest extends PmsTestCase
     /** Act as an account by id, re-reading it so changes made by earlier requests are seen. */
     private function asId(string $id): static
     {
-        return $this->as(User::query()->findOrFail($id));
+        return $this->as(User::withoutGlobalScopes()->findOrFail($id));
     }
 
     private function verify(string $email, string $token)
@@ -56,7 +62,7 @@ class EmailVerificationTest extends PmsTestCase
         $res = $this->register()->assertCreated();
 
         $res->assertJsonPath('data.user.emailVerified', false);
-        $this->assertNull(User::query()->find($res->json('data.user.id'))->emailVerifiedAt);
+        $this->assertNull(User::withoutGlobalScopes()->find($res->json('data.user.id'))->emailVerifiedAt);
         Mail::assertQueued(VerifyEmailMail::class, fn ($m) => $m->hasTo('newbie@pms.test'));
         $this->assertStringContainsString('/verify-email?token=', $res->json('data.verification.verify_url'));
     }
@@ -87,11 +93,11 @@ class EmailVerificationTest extends PmsTestCase
 
         $this->postJson('/api/v1/auth/login', ['email' => 'early@pms.test', 'password' => 'password123'])->assertOk();
 
-        $user = User::query()->where('email', 'early@pms.test')->first();
+        $user = User::withoutGlobalScopes()->where('email', 'early@pms.test')->first();
         $this->as($user)->postJson('/api/v1/properties', [
             'name' => 'First Place', 'type' => 'residential', 'address' => '1 Road', 'city' => 'Lagos', 'state' => 'Lagos', 'country' => 'Nigeria',
         ])->assertCreated();
-        $this->assertSame('owner', $user->fresh()->role);
+        $this->assertSame('superadmin', $user->fresh()->role, 'the person who opened the account runs it');
     }
 
     // ---- The hole this closes --------------------------------------------------
@@ -106,7 +112,7 @@ class EmailVerificationTest extends PmsTestCase
         $this->asId($attackerId)->getJson('/api/v1/invitations')->assertOk()->assertJsonCount(0, 'data');
         $this->asId($attackerId)->postJson("/api/v1/invitations/{$inviteId}/accept")->assertForbidden();
         $this->assertSame('invited', PropertyMember::query()->find($inviteId)->status);
-        $this->assertSame('user', User::query()->find($attackerId)->role);
+        $this->assertSame('user', User::withoutGlobalScopes()->find($attackerId)->role);
     }
 
     public function test_an_unverified_account_cannot_accept_or_decline_an_invitation_made_to_it_directly(): void
@@ -153,16 +159,16 @@ class EmailVerificationTest extends PmsTestCase
         $this->asId($id)->postJson("/api/v1/invitations/{$inviteId}/accept")->assertOk()->assertJsonPath('data.status', 'active');
     }
 
-    public function test_an_account_invited_while_unverified_can_accept_after_verifying(): void
+    public function test_an_account_that_joined_on_an_invitation_can_accept_it_only_after_verifying(): void
     {
+        $inviteId = $this->invite('later@pms.test', 'agent');              // sent first: the address then joins this organization
         [$id, , $token] = $this->registered('later@pms.test');
-        $inviteId = $this->invite('later@pms.test', 'agent');
         $this->asId($id)->postJson("/api/v1/invitations/{$inviteId}/accept")->assertForbidden();
 
         $this->verify('later@pms.test', $token)->assertOk();
 
         $this->asId($id)->postJson("/api/v1/invitations/{$inviteId}/accept")->assertOk();
-        $this->assertSame('agent', User::query()->find($id)->role);
+        $this->assertSame('agent', User::withoutGlobalScopes()->find($id)->role);
     }
 
     // ---- Verifying ------------------------------------------------------------
@@ -173,7 +179,7 @@ class EmailVerificationTest extends PmsTestCase
 
         $this->verify('newbie@pms.test', $token)->assertOk();
 
-        $user = User::query()->find($id);
+        $user = User::withoutGlobalScopes()->find($id);
         $this->assertTrue($user->hasVerifiedEmail());
         $this->assertNull($user->emailVerifyTokenHash);
     }
@@ -184,7 +190,7 @@ class EmailVerificationTest extends PmsTestCase
 
         $this->verify('MIXED@PMS.TEST', $token)->assertOk();
 
-        $this->assertTrue(User::query()->find($id)->hasVerifiedEmail());
+        $this->assertTrue(User::withoutGlobalScopes()->find($id)->hasVerifiedEmail());
     }
 
     public function test_a_link_works_only_once(): void
@@ -220,7 +226,7 @@ class EmailVerificationTest extends PmsTestCase
 
         $this->verify('bob@pms.test', $tokenA)->assertStatus(422);
 
-        $this->assertFalse(User::query()->find($bobId)->hasVerifiedEmail());
+        $this->assertFalse(User::withoutGlobalScopes()->find($bobId)->hasVerifiedEmail());
     }
 
     public function test_an_expired_link_is_refused(): void
@@ -230,7 +236,7 @@ class EmailVerificationTest extends PmsTestCase
         $this->travel(25)->hours();
         $this->verify('newbie@pms.test', $token)->assertStatus(422);
 
-        $this->assertFalse(User::query()->find($id)->hasVerifiedEmail());
+        $this->assertFalse(User::withoutGlobalScopes()->find($id)->hasVerifiedEmail());
     }
 
     public function test_a_link_is_still_good_within_its_lifetime(): void
@@ -302,7 +308,7 @@ class EmailVerificationTest extends PmsTestCase
             'email' => 'forgot@pms.test', 'token' => $reset, 'password' => 'brand-new-pass', 'password_confirmation' => 'brand-new-pass',
         ])->assertOk();
 
-        $this->assertTrue(User::query()->find($id)->hasVerifiedEmail());
+        $this->assertTrue(User::withoutGlobalScopes()->find($id)->hasVerifiedEmail());
         $this->assertSame($id, PropertyMember::query()->find($inviteId)->userId);
     }
 
@@ -323,7 +329,7 @@ class EmailVerificationTest extends PmsTestCase
         ]);
 
         if ($res->status() === 201) {
-            $this->assertFalse(User::query()->where('email', 'made@pms.test')->first()->hasVerifiedEmail());
+            $this->assertFalse(User::withoutGlobalScopes()->where('email', 'made@pms.test')->first()->hasVerifiedEmail());
         } else {
             $this->assertSame(422, $res->status()); // rejected outright is fine too
         }

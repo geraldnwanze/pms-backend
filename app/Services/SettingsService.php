@@ -2,10 +2,10 @@
 
 namespace App\Services;
 
-use App\Models\Setting;
+use App\Support\Tenancy;
 
 /**
- * Singleton config (organization profile, integration toggles). Each key holds
+ * Per-organization config (profile, integration toggles), kept on the organization's own row. Each key holds
  * a JSON object; reads merge stored values over the defaults so new fields
  * appear without a migration.
  */
@@ -38,19 +38,19 @@ class SettingsService
     public function get(string $key): array
     {
         $defaults = self::DEFAULTS[$key] ?? [];
-        $stored = Setting::query()->find($key)?->value ?? [];
+        $stored = app(Tenancy::class)->current()?->settings[$key] ?? [];
 
         return $this->merge($defaults, $stored);
     }
 
     public function put(string $key, array $value): array
     {
+        $organization = app(Tenancy::class)->require();
         $merged = $this->merge($this->get($key), $value);
 
-        Setting::query()->updateOrCreate(
-            ['key' => $key],
-            ['value' => $merged, 'updatedAt' => now()->toIso8601String()],
-        );
+        $settings = $organization->settings ?? [];
+        $settings[$key] = $merged;
+        $organization->forceFill(['settings' => $settings])->save();
 
         return $merged;
     }

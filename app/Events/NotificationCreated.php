@@ -15,8 +15,8 @@ use Illuminate\Queue\SerializesModels;
  * the channel(s) the notification targets so open sessions receive it live:
  *
  *  - `forUserId` set  → private `notifications.user.{id}`
- *  - `forRole` set    → private `notifications.role.{role}`
- *  - neither (global)  → private `notifications.all`
+ *  - `forRole` set    → private `notifications.org.{organization}.role.{role}`
+ *  - neither (global)  → private `notifications.org.{organization}.all` (everyone in that organization)
  *
  * Channel authorization lives in routes/channels.php.
  */
@@ -33,11 +33,13 @@ class NotificationCreated implements ShouldBroadcast
             return [new PrivateChannel("notifications.user.{$this->notification->forUserId}")];
         }
 
+        $organization = $this->notification->organizationId;
+
         if ($this->notification->forRole) {
-            return [new PrivateChannel("notifications.role.{$this->notification->forRole}")];
+            return [new PrivateChannel("notifications.org.{$organization}.role.{$this->notification->forRole}")];
         }
 
-        return [new PrivateChannel('notifications.all')];
+        return [new PrivateChannel("notifications.org.{$organization}.all")];
     }
 
     public function broadcastAs(): string
