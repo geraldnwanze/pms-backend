@@ -8,6 +8,7 @@ use App\Mail\RentReminderMail;
 use App\Models\Invoice;
 use App\Services\NotificationService;
 use App\Support\FrontendUrl;
+use App\Support\InvoiceLabel;
 use App\Support\Recipients;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
@@ -41,7 +42,7 @@ class SendRentReminders extends Command
             ->whereNotIn('status', ['cancelled', 'fully-paid'])
             ->whereColumn('amountPaid', '<', 'total')
             ->whereNotNull('dueDate')
-            ->get(['id', 'code', 'tenantId', 'dueDate', 'total', 'amountPaid']);
+            ->get(['id', 'code', 'tenantId', 'dueDate', 'total', 'amountPaid', 'kind', 'chargeId']);
 
         $notified = 0;
         $emailed = 0;
@@ -58,13 +59,14 @@ class SendRentReminders extends Command
             }
 
             $overdue = $due->lessThan($today);
+            $what = InvoiceLabel::for($inv);
             $days = (int) abs($today->diffInDays($due));
 
             // In-app: keyed per invoice per day, so re-runs update rather than pile up.
             $notifications->push([
                 'id' => "ntf_rent_{$inv->id}_{$stamp}",
                 'kind' => 'rent',
-                'title' => $overdue ? 'Rent overdue' : 'Rent due soon',
+                'title' => ucfirst($what).($overdue ? ' overdue' : ' due soon'),
                 'body' => $overdue
                     ? "Invoice {$inv->code} for ₦".number_format($outstanding)." was due {$days} day(s) ago."
                     : "Invoice {$inv->code} for ₦".number_format($outstanding).' is due '.($days === 0 ? 'today' : "in {$days} day(s)").'.',
@@ -82,6 +84,7 @@ class SendRentReminders extends Command
                     'overdue' => $overdue,
                     'days' => $days,
                     'portalUrl' => FrontendUrl::to("/portal/bills/{$inv->id}"),
+                    'what' => $what,
                 ]));
                 $emailed++;
             }
