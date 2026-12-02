@@ -237,6 +237,15 @@ Recurring charges an estate or building raises on its units (service charge, sec
 - **No double billing:** a charge on `unit-figure` (or one marked `replacesServiceCharge`) takes the units' service charge off the rent invoices of that property while it is on, and hands it
   back when it is switched off or the module is.
 - **Preview:** `GET /api/v1/levy-charges/{id}/preview` shows what the next period would bill, unit by unit, with the payer and the units that have nobody to bill. It bills nothing.
+- **Arrears** (`GET /api/v1/levy-arrears?propertyId=&chargeId=&overdue=&asOf=`, for staff who may read charges, limited to the properties they belong to): the position per unit and
+  payer (owed, overdue, oldest due date, days late, an ageing split into not yet due / 1-30 / 31-60 / 61-90 / over 90 days, notices sent), a summary (billed, collected, outstanding, overdue
+  and the collection rate of what has *fallen due*, so paying ahead does not flatter it), and a breakdown by charge. Only levy invoices count; cancelled ones never do; what is owed on an
+  invoice is its total (late fee included) less what was paid.
+- **Statement** (`GET /api/v1/units/{id}/levy-statement`): one unit's levy invoices with the payments against them, its totals and ageing, and the notices sent.
+- **Demand notices** (`POST /api/v1/demand-notices {unitIds[], note?, force?}`, admin, manager and finance; `GET /api/v1/demand-notices` lists them): one notice per unit and payer for
+  what is **overdue** (not what is merely coming). The payer is told in the app and the notice is recorded and audited. A unit already sent a notice in the last seven days is skipped unless
+  `force` is set, and units with nothing overdue, or on a property the sender is not on, are skipped and reported (the last two look the same, so nothing leaks). No email is sent.
+- **Reminders** about a levy invoice say what they are about ("Service charge overdue", "Your service charge is due soon"), in the app and by email, instead of calling everything rent.
 
 ### Team membership & invitations
 

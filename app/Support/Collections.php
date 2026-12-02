@@ -40,6 +40,7 @@ class Collections
         'tasks' => Models\TaskItem::class,
         'events' => Models\CalendarEvent::class,
         'levy-charges' => Models\LevyCharge::class,
+        'demand-notices' => Models\DemandNotice::class,
     ];
 
     public static function keys(): array

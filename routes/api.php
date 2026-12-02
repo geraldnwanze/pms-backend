@@ -9,6 +9,7 @@ use App\Http\Controllers\Api\V1\BootstrapController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\DirectoryController;
 use App\Http\Controllers\Api\V1\EntityController;
+use App\Http\Controllers\Api\V1\LevyArrearsController;
 use App\Http\Controllers\Api\V1\LevyChargeController;
 use App\Http\Controllers\Api\V1\MaintenanceController;
 use App\Http\Controllers\Api\V1\MaintenancePayoutController;
@@ -183,6 +184,10 @@ Route::prefix('v1')->group(function () {
         Route::delete('/properties/{property}/members/{member}', [MembershipController::class, 'revoke']);
 
         Route::get('/levy-charges/{id}/preview', [LevyChargeController::class, 'preview'])->middleware('module:levies');
+        Route::get('/levy-arrears', [LevyArrearsController::class, 'report'])->middleware('module:levies');
+        Route::get('/units/{id}/levy-statement', [LevyArrearsController::class, 'statement'])->middleware('module:levies');
+        Route::get('/demand-notices', [LevyArrearsController::class, 'notices'])->middleware('module:levies');
+        Route::post('/demand-notices', [LevyArrearsController::class, 'issue'])->middleware(['module:levies', 'throttle:20,1']);
 
         // --- Generic REST for every registered resource ---
         foreach (EntityRegistry::keys() as $resource) {
