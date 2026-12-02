@@ -69,6 +69,12 @@ class Modules
             'requires' => [],
             'resources' => ['expenses', 'vendors'],
         ],
+        'levies' => [
+            'label' => 'Service charges & levies',
+            'description' => 'Recurring estate charges (service charge, security, sinking fund) billed to each unit\'s owner or occupant, separate from rent.',
+            'requires' => [],
+            'resources' => ['levy-charges'],
+        ],
         'leasing' => [
             'label' => 'Leasing & leads',
             'description' => 'Listings and leads.',

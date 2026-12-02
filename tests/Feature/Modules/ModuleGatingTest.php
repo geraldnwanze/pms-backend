@@ -36,7 +36,7 @@ class ModuleGatingTest extends PmsTestCase
         ['post', 'meters/m1/readings', 'utilities'], ['post', 'meters/bill-all', 'utilities'], ['get', 'meters/bill-runs', 'utilities'],
         ['post', 'meters/m1/bill-preview', 'utilities'], ['post', 'meters/m1/bill', 'utilities'],
         ['get', 'auto-debit', 'auto-debit'], ['post', 'auto-debit/setup', 'auto-debit'], ['delete', 'auto-debit', 'auto-debit'],
-        ['get', 'auto-debit/overview', 'auto-debit'], ['get', 'auto-debit/invoices/x', 'auto-debit'],
+        ['get', 'levy-charges/x/preview', 'levies'], ['get', 'auto-debit/overview', 'auto-debit'], ['get', 'auto-debit/invoices/x', 'auto-debit'],
         ['post', 'reminders/overdue', 'reminders'], ['post', 'reminders/expiring-leases', 'reminders'],
         ['post', 'maintenance/x/transition', 'maintenance'], ['post', 'maintenance/x/rounds', 'maintenance'], ['post', 'maintenance/x/confirm', 'maintenance'],
         ['get', 'maintenance-payouts', 'payouts'], ['post', 'maintenance/x/payout', 'payouts'], ['post', 'maintenance-payouts/x/approve', 'payouts'],

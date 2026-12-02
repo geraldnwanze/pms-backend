@@ -18,6 +18,7 @@ Artisan::command('inspire', function () {
 Schedule::command('pms:bill-subscriptions')->dailyAt('05:30')->withoutOverlapping();
 Schedule::command('pms:bill-utilities')->monthlyOn(1, '06:15')->withoutOverlapping();
 Schedule::command('pms:generate-invoices')->dailyAt('06:00')->withoutOverlapping();
+Schedule::command('pms:generate-levies')->dailyAt('06:10')->withoutOverlapping();
 Schedule::command('pms:refresh-statuses')->dailyAt('06:30')->withoutOverlapping();
 Schedule::command('pms:apply-late-fees')->dailyAt('06:45')->withoutOverlapping();
 Schedule::command('pms:rent-reminders')->dailyAt('07:00')->withoutOverlapping();

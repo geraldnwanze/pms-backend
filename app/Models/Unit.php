@@ -19,5 +19,6 @@ class Unit extends PmsModel
         'securityDeposit' => 'integer',
         'utilityCharge' => 'integer',
         'otherCharges' => 'integer',
+        'levyExempt' => 'boolean',
     ];
 }
