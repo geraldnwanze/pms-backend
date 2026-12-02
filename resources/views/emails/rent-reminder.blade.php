@@ -1,10 +1,10 @@
 <x-mail::message>
 @if ($overdue)
-# Your rent is overdue
+# Your {{ $what ?? 'rent' }} is overdue
 
 Invoice **{{ $code }}** was due on **{{ $dueDate }}** — {{ $days }} day{{ $days === 1 ? '' : 's' }} ago.
 @else
-# Rent due soon
+# Your {{ $what ?? 'rent' }} is due soon
 
 Invoice **{{ $code }}** is due on **{{ $dueDate }}**@if ($days > 0) — in {{ $days }} day{{ $days === 1 ? '' : 's' }}@else — today @endif.
 @endif
