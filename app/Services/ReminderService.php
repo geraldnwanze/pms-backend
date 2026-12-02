@@ -9,6 +9,7 @@ use App\Models\Lease;
 use App\Models\Property;
 use App\Models\Unit;
 use App\Support\FrontendUrl;
+use App\Support\InvoiceLabel;
 use App\Support\Recipients;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Mail;
@@ -43,7 +44,7 @@ class ReminderService
             ->when($onlyProperty !== null, fn ($q) => $q->where('propertyId', $onlyProperty))
             ->when($onlyProperty === null && $propertyIds !== null,
                 fn ($q) => $q->whereIn('propertyId', $propertyIds ?: ['__none__']))
-            ->get(['id', 'code', 'tenantId', 'dueDate', 'total', 'amountPaid']);
+            ->get(['id', 'code', 'tenantId', 'dueDate', 'total', 'amountPaid', 'kind', 'chargeId']);
 
         $count = 0;
         $notified = 0;
@@ -61,12 +62,13 @@ class ReminderService
             }
 
             $count++;
+            $what = InvoiceLabel::for($inv);
             $days = (int) $due->diffInDays($today); // $due is in the past: Carbon 3 diffs are signed, so count forwards from it
 
             $this->notifications->push([
                 'id' => "ntf_rent_{$inv->id}_{$stamp}",
                 'kind' => 'rent',
-                'title' => 'Rent overdue',
+                'title' => ucfirst($what).' overdue',
                 'body' => "Invoice {$inv->code} for ₦".number_format($outstanding)." is {$days} day(s) overdue. Please settle it.",
                 'forUserId' => $inv->tenantId,
                 'link' => "/portal/bills/{$inv->id}",
@@ -82,6 +84,7 @@ class ReminderService
                     'overdue' => true,
                     'days' => $days,
                     'portalUrl' => FrontendUrl::to("/portal/bills/{$inv->id}"),
+                    'what' => $what,
                 ]));
                 $emailed++;
             }
