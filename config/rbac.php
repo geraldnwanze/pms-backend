@@ -47,6 +47,7 @@ $rbac = [
         'payments' => ['view' => $everyone, 'manage' => ['admin', 'owner', 'manager', 'finance', 'tenant']],
         'maintenance' => ['view' => $everyone, 'manage' => ['admin', 'owner', 'manager', 'maintenance', 'tenant']],
         'expenses' => ['view' => $allStaff, 'manage' => ['admin', 'owner', 'manager', 'finance']],
+        'levy-charges' => ['view' => ['admin', 'owner', 'manager', 'finance'], 'manage' => ['admin', 'manager', 'finance']],
         'vendors' => ['view' => $allStaff, 'manage' => ['admin', 'manager', 'finance']],
         'inspections' => ['view' => $allStaff, 'manage' => ['admin', 'owner', 'manager', 'maintenance']],
         // A tenant may read the meters of the unit they rent (CrudService narrows them to it) — never change or bill one.

@@ -9,6 +9,7 @@ use App\Http\Controllers\Api\V1\BootstrapController;
 use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\DirectoryController;
 use App\Http\Controllers\Api\V1\EntityController;
+use App\Http\Controllers\Api\V1\LevyChargeController;
 use App\Http\Controllers\Api\V1\MaintenanceController;
 use App\Http\Controllers\Api\V1\MaintenancePayoutController;
 use App\Http\Controllers\Api\V1\MembershipController;
@@ -180,6 +181,8 @@ Route::prefix('v1')->group(function () {
         Route::get('/properties/{property}/members', [MembershipController::class, 'index']);
         Route::post('/properties/{property}/invitations', [MembershipController::class, 'invite']);
         Route::delete('/properties/{property}/members/{member}', [MembershipController::class, 'revoke']);
+
+        Route::get('/levy-charges/{id}/preview', [LevyChargeController::class, 'preview'])->middleware('module:levies');
 
         // --- Generic REST for every registered resource ---
         foreach (EntityRegistry::keys() as $resource) {
