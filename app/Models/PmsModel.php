@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\BelongsToOrganization;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Schema;
 
@@ -10,11 +11,13 @@ use Illuminate\Support\Facades\Schema;
  *
  * - String, non-incrementing primary keys (ids come from the domain, e.g. "prop_1").
  * - No framework timestamps; entities carry their own date fields.
- * - Mass-assignment open: the API persists whole records from a trusted,
- *   authenticated client (see SyncController).
+ * - Mass-assignment open: what a caller may write is decided before it reaches
+ *   the model, so only pass it fields that have been vetted.
  */
 abstract class PmsModel extends Model
 {
+    use BelongsToOrganization;
+
     public $incrementing = false;
 
     protected $keyType = 'string';

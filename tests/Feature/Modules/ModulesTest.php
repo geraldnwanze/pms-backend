@@ -4,7 +4,7 @@ namespace Tests\Feature\Modules;
 
 use App\Models\AuditLog;
 use App\Models\Meter;
-use App\Models\Setting;
+use App\Models\Organization;
 use App\Models\User;
 use App\Services\PropertyScope;
 use App\Support\EntityRegistry;
@@ -88,7 +88,7 @@ class ModulesTest extends PmsTestCase
         foreach (['admin', 'ownerA', 'managerA', 'financeA', 'tenantUser', 'stranger'] as $who) {
             $this->toggle('utilities', false, [], $this->w->{$who})->assertForbidden();
         }
-        $this->assertNull(Setting::query()->find('modules'));
+        $this->assertSame([], Organization::query()->find($this->w->organization->id)->modules['disabled']);
         $this->assertTrue($this->states()['utilities']);
     }
 
@@ -166,7 +166,7 @@ class ModulesTest extends PmsTestCase
     {
         $this->toggle('planner', false)->assertOk();
 
-        $this->assertSame(['planner'], Setting::query()->find('modules')->value['disabled']);
+        $this->assertSame(['planner'], Organization::query()->find($this->w->organization->id)->modules['disabled']);
         $this->assertFalse((new Modules)->enabled('planner'));
         $this->assertTrue((new Modules)->enabled('utilities'));
     }
@@ -200,7 +200,7 @@ class ModulesTest extends PmsTestCase
 
     public function test_a_module_whose_requirement_is_off_reads_as_off_even_if_it_was_never_switched(): void
     {
-        Setting::query()->create(['key' => 'modules', 'value' => ['disabled' => ['maintenance']]]);
+        $this->w->organization->update(['modules' => ['disabled' => ['maintenance']]]);
 
         $modules = new Modules;
         $this->assertFalse($modules->enabled('maintenance'));

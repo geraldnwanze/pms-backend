@@ -321,6 +321,7 @@ class BulkUtilityBillingTest extends PmsTestCase
 
         // Trying again picks up exactly the unit that failed.
         Event::forget('eloquent.creating: '.Invoice::class);
+        Invoice::clearBootedModels();                                              // forget() also dropped the model's own creating hook
         $again = $this->billAll()->assertOk()->json('data');
         $this->assertSame([1, 3_000], [$again['invoices'], $again['total']]);
         $this->assertSame(2, Invoice::query()->count());

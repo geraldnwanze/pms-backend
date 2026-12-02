@@ -42,7 +42,7 @@ class CaptchaTest extends PmsTestCase
 
     private function register(array $extra = [])
     {
-        return $this->postJson('/api/v1/auth/register', ['name' => 'New Person', 'email' => 'new.person@pms.test', 'password' => 'a-long-secret', 'password_confirmation' => 'a-long-secret'] + $extra);
+        return $this->postJson('/api/v1/auth/register', ['name' => 'New Person', 'email' => 'new.person@pms.test', 'password' => 'a-long-secret', 'password_confirmation' => 'a-long-secret', 'organizationName' => 'New Person Properties'] + $extra);
     }
 
     private function reset(array $extra = [])

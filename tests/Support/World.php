@@ -5,11 +5,13 @@ namespace Tests\Support;
 use App\Models\Building;
 use App\Models\Invoice;
 use App\Models\Lease;
+use App\Models\Organization;
 use App\Models\Property;
 use App\Models\PropertyMember;
 use App\Models\Tenant;
 use App\Models\Unit;
 use App\Models\User;
+use App\Support\Tenancy;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 
@@ -23,6 +25,8 @@ use Illuminate\Support\Str;
  */
 final class World
 {
+    public Organization $organization;
+
     public User $admin;
 
     public User $ownerA;
@@ -62,6 +66,10 @@ final class World
     public static function build(): self
     {
         $w = new self;
+
+        // Everything below belongs to this organization, and the test acts for it until it says otherwise.
+        $w->organization = self::organization('org_test', 'Test Organization');
+        app(Tenancy::class)->set($w->organization);
 
         $w->admin = self::user('admin', 'admin@pms.test');
         $w->ownerA = self::user('owner', 'owner.a@pms.test');
@@ -110,6 +118,31 @@ final class World
         $w->invoice = $w->invoice();
 
         return $w;
+    }
+
+    /** The secret key an organization built here collects rent with. Distinct per organization, and never the platform's. */
+    public static function paystackSecret(string $id): string
+    {
+        return 'sk_test_'.preg_replace('/[^A-Za-z0-9]/', '', $id).'key0001';
+    }
+
+    public static function paystackToken(string $id): string
+    {
+        return str_pad(preg_replace('/[^A-Za-z0-9]/', '', $id).'webhooktoken', 40, 'x');
+    }
+
+    public static function organization(string $id, string $name): Organization
+    {
+        return Organization::query()->create([
+            'paystackPublicKey' => 'pk_test_'.preg_replace('/[^A-Za-z0-9]/', '', $id).'key0001',
+            'paystackSecretKey' => self::paystackSecret($id),
+            'paystackWebhookToken' => self::paystackToken($id),
+            'paystackConnectedAt' => now()->toIso8601String(),
+            'id' => $id, 'name' => $name, 'slug' => Str::slug($name), 'status' => Organization::ACTIVE,
+            'settings' => ['organization' => ['name' => $name]], 'modules' => ['disabled' => []],
+            'plan' => 'enterprise', 'subscribedAt' => now()->toIso8601String(),
+            'createdAt' => now()->toIso8601String(),
+        ]);
     }
 
     /** A rent invoice for Ada on property A. */

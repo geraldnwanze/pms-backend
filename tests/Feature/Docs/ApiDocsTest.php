@@ -120,8 +120,8 @@ class ApiDocsTest extends PmsTestCase
         }
         sort($public);
         $this->assertSame([
-            'GET /auth/captcha', 'GET /auth/demo-users', 'GET /payments/{id}/receipt', 'POST /auth/forgot-password', 'POST /auth/login',
-            'POST /auth/register', 'POST /auth/reset-password', 'POST /auth/verify-email', 'POST /webhooks/paystack',
+            'GET /auth/captcha', 'GET /auth/demo-users', 'GET /payments/{id}/receipt', 'GET /plans', 'POST /auth/forgot-password', 'POST /auth/login',
+            'POST /auth/register', 'POST /auth/reset-password', 'POST /auth/verify-email', 'POST /webhooks/paystack', 'POST /webhooks/paystack/{token}',
         ], $public, 'exactly the routes outside auth:sanctum are public');
         $this->assertArrayNotHasKey('security', $spec['paths']['/modules']['get'], 'a signed-in route is not marked public');
     }

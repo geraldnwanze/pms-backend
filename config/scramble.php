@@ -21,7 +21,7 @@ return [
      * Multiple includes or wildcards → server defaults to / and paths stay full (/api/users).
      * Override with `servers`, or use Scramble::registerApi() for separate bases.
      */
-    // Only the v1 API (Sanctum bearer tokens). The legacy /api/* demo routes are local-only and superseded, so they stay out of the docs.
+    // The API proper (Sanctum bearer tokens). The uptime checks under /api/health are left out of the docs.
     'api_path' => 'api/v1',
 
     /*

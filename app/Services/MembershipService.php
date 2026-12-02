@@ -8,6 +8,7 @@ use App\Models\PropertyMember;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Support\FrontendUrl;
+use App\Support\Tenancy;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -61,6 +62,14 @@ class MembershipService
 
         if ($existing && in_array($existing->status, ['invited', 'active'], true)) {
             throw ValidationException::withMessages(['email' => ["That address already has a {$role} invitation on this property."]]);
+        }
+
+        // An account belongs to one organization. An address that already has one somewhere else cannot be pulled into this
+        // one: the invitation could never be accepted, and it would be mail to a stranger's inbox.
+        $elsewhere = app(Tenancy::class)->withoutScope(fn () => User::query()
+            ->whereRaw('lower(email) = ?', [$email])->where('organizationId', '!=', $actor->organizationId)->exists());
+        if ($elsewhere) {
+            throw ValidationException::withMessages(['email' => ['That address cannot be invited. Ask them to use a different email address.']]);
         }
 
         $invitee = User::query()->whereRaw('lower(email) = ?', [$email])->first();

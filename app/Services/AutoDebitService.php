@@ -656,6 +656,32 @@ class AutoDebitService
         return $mandate;
     }
 
+    /**
+     * Turn off every saved card in the organization, telling each tenant. A card token belongs to the Paystack account that made it,
+     * so when the customer connects a different account (or none) the old tokens can no longer be charged.
+     *
+     * @return int how many cards were turned off
+     */
+    public function cancelEveryMandate(string $reason): int
+    {
+        $count = 0;
+
+        foreach (AutoDebitMandate::query()->where('status', 'active')->get() as $mandate) {
+            $this->deactivate($mandate, 'cancelled', $reason);
+            $this->tell($mandate->tenantId, 'Auto-debit turned off', 'Your landlord changed how payments are collected, so your saved card was removed. You can turn auto-debit on again from the payments screen.', '/portal/pay', [
+                'subject' => 'Auto-debit turned off',
+                'heading' => 'Auto-debit is off',
+                'intro' => 'Your landlord changed how payments are collected, so your saved card was removed and will not be charged. You can turn auto-debit on again any time.',
+                'lines' => ["Card: {$this->cardLabel($mandate)}"],
+                'ctaLabel' => 'Manage payments',
+                'ctaUrl' => FrontendUrl::to('/portal/pay'),
+            ]);
+            $count++;
+        }
+
+        return $count;
+    }
+
     private function deactivate(AutoDebitMandate $mandate, string $status, string $reason, bool $revoke = true): void
     {
         $code = $mandate->authorizationCode;

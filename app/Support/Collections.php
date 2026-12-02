@@ -10,7 +10,7 @@ use Illuminate\Database\Eloquent\Model;
  *
  * The keys here are exactly the keys of the Redux `data` slice / the
  * `SeedData` interface, in the order the frontend expects them. Every
- * feature that walks the whole dataset — bootstrap, sync, seeding, reset —
+ * feature that walks the whole dataset — bootstrap, seeding, reset —
  * iterates this map.
  */
 class Collections
@@ -39,14 +39,6 @@ class Collections
         'audit' => Models\AuditLog::class,
         'tasks' => Models\TaskItem::class,
         'events' => Models\CalendarEvent::class,
-    ];
-
-    /** Collections a normal client is allowed to overwrite via /api/sync. */
-    public const SYNCABLE = [
-        'properties', 'buildings', 'units', 'tenants', 'leases', 'invoices',
-        'payments', 'maintenance', 'expenses', 'vendors', 'inspections',
-        'meters', 'listings', 'leads', 'documents', 'notifications',
-        'notices', 'messages', 'audit', 'tasks', 'events',
     ];
 
     public static function keys(): array

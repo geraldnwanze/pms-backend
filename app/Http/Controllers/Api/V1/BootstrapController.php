@@ -10,6 +10,7 @@ use App\Services\CrudService;
 use App\Services\MaintenancePayoutService;
 use App\Services\MembershipService;
 use App\Services\PaystackService;
+use App\Services\PlanService;
 use App\Services\PropertyScope;
 use App\Services\SettingsService;
 use App\Support\EntityRegistry;
@@ -30,7 +31,7 @@ class BootstrapController extends Controller
 {
     use ApiResponses;
 
-    public function __invoke(Request $request, PropertyScope $scope, MembershipService $memberships, SettingsService $settings, PaystackService $paystack, MaintenancePayoutService $payouts, Modules $modules): JsonResponse
+    public function __invoke(Request $request, PropertyScope $scope, MembershipService $memberships, SettingsService $settings, PaystackService $paystack, MaintenancePayoutService $payouts, Modules $modules, PlanService $plans): JsonResponse
     {
         $user = $request->user();
         $data = [];
@@ -59,6 +60,8 @@ class BootstrapController extends Controller
         ]);
         $data['integrations'] = $integrations;
         $data['modules'] = $modules->states();
+        // The plan, usage and trial: the account's business, so only administrators are sent it.
+        $data['plan'] = $user->isAdmin() ? $plans->summary() : null;
         $data['rbac'] = [
             'roles' => config('rbac.roles'),
             'permissions' => config('rbac.permissions'),

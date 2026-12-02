@@ -4,9 +4,11 @@ namespace App\Console\Commands;
 
 use App\Services\NotificationService;
 use App\Support\Heartbeat;
+use App\Support\Tenancy;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Runs from the scheduler every few minutes and tells the superadmins, in the app, when the queue worker has stopped
@@ -29,7 +31,7 @@ class CheckBackgroundWork extends Command
     public function handle(NotificationService $notifications): int
     {
         $this->checkWorker($notifications);
-        $this->checkFailedJobs($notifications);
+        $this->checkFailedJobs();
 
         return self::SUCCESS;
     }
@@ -41,26 +43,29 @@ class CheckBackgroundWork extends Command
 
         if (! $alive && ! $alerted) {
             Cache::forever(self::WORKER_ALERTED, now()->toIso8601String());
-            $notifications->push([
-                'kind' => 'system',
-                'title' => 'The queue worker has stopped',
-                'body' => 'Emails and push notifications are not being sent. Start `php artisan queue:work`, or check `php artisan pms:status`.',
-                'forRole' => 'superadmin',
-            ]);
+            Log::critical('The queue worker has stopped: emails and push notifications are not being sent. Start `php artisan queue:work`, or check `php artisan pms:status`.');
+            $this->tellEveryOrganization($notifications, 'Emails and notifications are delayed', 'We are aware that emails and push notifications are not going out right now and are working on it.');
             $this->warn('Queue worker is down: alert raised.');
         } elseif ($alive && $alerted) {
             Cache::forget(self::WORKER_ALERTED);
-            $notifications->push([
-                'kind' => 'system',
-                'title' => 'The queue worker is back',
-                'body' => 'Queued emails and push notifications are being sent again.',
-                'forRole' => 'superadmin',
-            ]);
+            Log::notice('The queue worker is back.');
+            $this->tellEveryOrganization($notifications, 'Emails and notifications are back', 'Queued emails and push notifications are being sent again.');
             $this->info('Queue worker is back: alert cleared.');
         }
     }
 
-    private function checkFailedJobs(NotificationService $notifications): void
+    /** The worker is shared by every customer, so each one's superadmin hears about it, in terms that mean something to them. */
+    private function tellEveryOrganization(NotificationService $notifications, string $title, string $body): void
+    {
+        app(Tenancy::class)->eachActive(fn () => $notifications->push([
+            'kind' => 'system',
+            'title' => $title,
+            'body' => $body,
+            'forRole' => 'superadmin',
+        ]));
+    }
+
+    private function checkFailedJobs(): void
     {
         $failed = DB::table(config('queue.failed.table', 'failed_jobs'))->count();
         $seen = (int) Cache::get(self::FAILED_SEEN, 0);
@@ -68,13 +73,9 @@ class CheckBackgroundWork extends Command
         // Remember the count either way, so clearing the failures (queue:flush, pruning) re-arms the alert.
         Cache::forever(self::FAILED_SEEN, $failed);
 
+        // Failed jobs are the platform operator's to deal with (customers cannot retry them), so they go to the log.
         if ($failed > $seen) {
-            $notifications->push([
-                'kind' => 'system',
-                'title' => $failed === 1 ? 'A background job failed' : "{$failed} background jobs have failed",
-                'body' => 'See `php artisan queue:failed`; `php artisan queue:retry all` runs them again.',
-                'forRole' => 'superadmin',
-            ]);
+            Log::error("{$failed} background job(s) have failed. See `php artisan queue:failed`; `php artisan queue:retry all` runs them again.");
             $this->warn("{$failed} failed job(s): alert raised.");
         }
     }

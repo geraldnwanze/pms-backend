@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Console\Concerns\RunsForEachOrganization;
 use App\Services\InvoiceGenerationService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
@@ -12,6 +13,8 @@ use Illuminate\Support\Carbon;
  */
 class GenerateInvoices extends Command
 {
+    use RunsForEachOrganization;
+
     protected $signature = 'pms:generate-invoices
         {--dry-run : List the invoices that would be issued without issuing any}
         {--date= : Pretend today is this date (YYYY-MM-DD) — not in production}';

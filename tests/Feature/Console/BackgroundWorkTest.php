@@ -8,6 +8,7 @@ use App\Mail\QueuedMarkdownMail;
 use App\Models\Notification;
 use App\Support\Heartbeat;
 use App\Support\Modules;
+use App\Support\Tenancy;
 use Illuminate\Console\Scheduling\Event;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Carbon;
@@ -87,7 +88,7 @@ class BackgroundWorkTest extends PmsTestCase
     public function test_every_pms_command_that_does_work_is_on_the_schedule(): void
     {
         // The commands people run by hand are not scheduled; every other pms: command is.
-        $manual = ['pms:make-superadmin', 'pms:status'];
+        $manual = ['pms:make-operator', 'pms:make-superadmin', 'pms:set-plan', 'pms:status'];
         $scheduled = collect(app(Schedule::class)->events())->map(fn (Event $e) => (string) $e->command)->implode("\n");
 
         $missing = collect(array_keys(Artisan::all()))
@@ -212,11 +213,20 @@ class BackgroundWorkTest extends PmsTestCase
         $this->artisan('pms:status')->assertFailed();
     }
 
-    // ---- alerts to the superadmins ------------------------------------------------------------------------
+    // ---- alerts: customers hear about delays, the operator gets the details in the log ------------------------
+
+    private const DELAYED = 'Emails and notifications are delayed';
+
+    private const BACK = 'Emails and notifications are back';
 
     private function alerts(): Collection
     {
         return Notification::query()->where('kind', 'system')->where('forRole', 'superadmin')->orderBy('createdAt')->pluck('title');
+    }
+
+    private function failJob(string $uuid): void
+    {
+        DB::table('failed_jobs')->insert(['uuid' => $uuid, 'connection' => 'database', 'queue' => 'default', 'payload' => '{}', 'exception' => 'x', 'failed_at' => now()]);
     }
 
     public function test_a_stopped_worker_is_reported_to_the_superadmins_once_not_every_run(): void
@@ -228,9 +238,18 @@ class BackgroundWorkTest extends PmsTestCase
         Carbon::setTestNow(now()->addMinutes(10));
         $this->artisan('pms:check-background')->assertSuccessful();
 
-        $this->assertSame(['The queue worker has stopped'], $this->alerts()->all());
+        $this->assertSame([self::DELAYED], $this->alerts()->all());
         $this->assertSame('superadmin', Notification::query()->where('kind', 'system')->value('forRole'));
         $this->assertNull(Notification::query()->where('kind', 'system')->value('forUserId'));
+    }
+
+    public function test_the_alert_tells_customers_what_they_notice_and_nothing_about_the_servers(): void
+    {
+        $this->artisan('pms:check-background');
+
+        $body = Notification::query()->where('kind', 'system')->value('body');
+        $this->assertStringNotContainsString('artisan', $body);
+        $this->assertStringNotContainsString('queue:work', $body);
     }
 
     public function test_nothing_is_reported_while_the_worker_is_running(): void
@@ -252,38 +271,61 @@ class BackgroundWorkTest extends PmsTestCase
         Carbon::setTestNow(now()->addMinutes(10));
         $this->artisan('pms:check-background');                      // down again
 
-        $this->assertSame(['The queue worker has stopped', 'The queue worker is back', 'The queue worker has stopped'],
-            $this->alerts()->all());
+        $this->assertSame([self::DELAYED, self::BACK, self::DELAYED], $this->alerts()->all());
     }
 
-    public function test_new_failed_jobs_are_reported_once_and_again_only_when_there_are_more(): void
+    public function test_every_organization_hears_about_a_stopped_worker_and_only_its_own_copy(): void
     {
+        $other = World::organization('org_other', 'Other Estates');
+        app(Tenancy::class)->run($other, fn () => World::user('superadmin', 'boss@other.test'));
+
+        $this->artisan('pms:check-background');
+
+        $this->assertSame([self::DELAYED], $this->alerts()->all(), 'one copy here, not one for every customer');
+        app(Tenancy::class)->run($other, fn () => $this->assertSame([self::DELAYED], $this->alerts()->all()));
+    }
+
+    public function test_a_suspended_organization_is_not_told(): void
+    {
+        $other = World::organization('org_gone', 'Gone Estates');
+        $other->update(['status' => 'suspended']);
+
+        $this->artisan('pms:check-background');
+
+        app(Tenancy::class)->run($other, fn () => $this->assertSame([], $this->alerts()->all()));
+    }
+
+    public function test_failed_jobs_go_to_the_log_once_and_again_only_when_there_are_more_and_never_to_customers(): void
+    {
+        Log::spy();
         Heartbeat::beat(Heartbeat::WORKER);
-        $fail = fn (string $uuid) => DB::table('failed_jobs')->insert(['uuid' => $uuid, 'connection' => 'database', 'queue' => 'default', 'payload' => '{}', 'exception' => 'x', 'failed_at' => now()]);
 
         $this->artisan('pms:check-background');                      // none yet
-        $fail('a');
+        $this->failJob('a');
         $this->artisan('pms:check-background');
         $this->artisan('pms:check-background');                      // same one: not repeated
-        $fail('b');
+        $this->failJob('b');
         $this->artisan('pms:check-background');
 
-        $this->assertSame(['A background job failed', '2 background jobs have failed'], $this->alerts()->all());
+        Log::shouldHaveReceived('error')->twice();
+        Log::shouldHaveReceived('error')->withArgs(fn ($m) => str_starts_with($m, '1 background job(s)'))->once();
+        Log::shouldHaveReceived('error')->withArgs(fn ($m) => str_starts_with($m, '2 background job(s)'))->once();
+        $this->assertSame([], $this->alerts()->all(), 'customers cannot retry jobs, so they are not told');
     }
 
     public function test_clearing_the_failed_jobs_re_arms_the_alert(): void
     {
+        Log::spy();
         Heartbeat::beat(Heartbeat::WORKER);
-        $fail = fn (string $uuid) => DB::table('failed_jobs')->insert(['uuid' => $uuid, 'connection' => 'database', 'queue' => 'default', 'payload' => '{}', 'exception' => 'x', 'failed_at' => now()]);
 
-        $fail('a');
+        $this->failJob('a');
         $this->artisan('pms:check-background');
         DB::table('failed_jobs')->delete();                          // queue:flush, or pruned after a week
         $this->artisan('pms:check-background');
-        $fail('b');
+        $this->failJob('b');
         $this->artisan('pms:check-background');
 
-        $this->assertSame(['A background job failed', 'A background job failed'], $this->alerts()->all());
+        Log::shouldHaveReceived('error')->withArgs(fn ($m) => str_starts_with($m, '1 background job(s)'))->twice();
     }
 
     public function test_the_alerts_reach_superadmins_but_not_other_roles(): void
@@ -291,8 +333,8 @@ class BackgroundWorkTest extends PmsTestCase
         $super = World::user('superadmin', 'super@pms.test');
         $this->artisan('pms:check-background');
 
-        $this->as($super)->getJson('/api/v1/notifications')->assertOk()->assertJsonFragment(['title' => 'The queue worker has stopped']);
-        $this->as($this->w->managerA)->getJson('/api/v1/notifications')->assertOk()->assertJsonMissing(['title' => 'The queue worker has stopped']);
+        $this->as($super)->getJson('/api/v1/notifications')->assertOk()->assertJsonFragment(['title' => self::DELAYED]);
+        $this->as($this->w->managerA)->getJson('/api/v1/notifications')->assertOk()->assertJsonMissing(['title' => self::DELAYED]);
     }
 
     public function test_the_check_runs_from_the_scheduler_every_five_minutes(): void
