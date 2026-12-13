@@ -16,7 +16,6 @@ use App\Models\User;
 use App\Services\AutoDebitService;
 use App\Services\LateFeeService;
 use App\Services\ReminderService;
-use App\Services\UtilityBillingService;
 use App\Support\EntityRegistry;
 use App\Support\Modules;
 use Illuminate\Support\Carbon;
@@ -33,10 +32,9 @@ class ModuleGatingTest extends PmsTestCase
 
     /** Every module-gated action route: [method, uri, module]. The REST resources are covered in ModulesTest. */
     private const ROUTES = [
-        ['post', 'meters/m1/readings', 'utilities'], ['post', 'meters/bill-all', 'utilities'], ['get', 'meters/bill-runs', 'utilities'],
-        ['post', 'meters/m1/bill-preview', 'utilities'], ['post', 'meters/m1/bill', 'utilities'],
+        ['post', 'meters/m1/readings', 'utilities'],
         ['get', 'auto-debit', 'auto-debit'], ['post', 'auto-debit/setup', 'auto-debit'], ['delete', 'auto-debit', 'auto-debit'],
-        ['get', 'levy-charges/x/preview', 'levies'], ['post', 'meters/m1/credit', 'utilities'], ['post', 'payments/paystack/top-up', 'utilities'], ['post', 'meters/m1/adjust', 'utilities'], ['post', 'meters/m1/prepaid', 'utilities'], ['post', 'meters/m1/refund', 'utilities'], ['get', 'leases/x/meter-settlement', 'utilities'], ['get', 'meters/m1/credit-history', 'utilities'], ['get', 'levy-arrears', 'levies'], ['get', 'units/x/levy-statement', 'levies'], ['get', 'demand-notices', 'levies'], ['post', 'demand-notices', 'levies'], ['get', 'auto-debit/overview', 'auto-debit'], ['get', 'auto-debit/invoices/x', 'auto-debit'],
+        ['get', 'levy-charges/x/preview', 'levies'], ['post', 'meters/m1/credit', 'utilities'], ['post', 'payments/paystack/top-up', 'utilities'], ['post', 'meters/m1/adjust', 'utilities'], ['post', 'meters/m1/refund', 'utilities'], ['get', 'leases/x/meter-settlement', 'utilities'], ['get', 'meters/m1/credit-history', 'utilities'], ['get', 'levy-arrears', 'levies'], ['get', 'units/x/levy-statement', 'levies'], ['get', 'demand-notices', 'levies'], ['post', 'demand-notices', 'levies'], ['get', 'auto-debit/overview', 'auto-debit'], ['get', 'auto-debit/invoices/x', 'auto-debit'],
         ['post', 'reminders/overdue', 'reminders'], ['post', 'reminders/expiring-leases', 'reminders'],
         ['post', 'maintenance/x/transition', 'maintenance'], ['post', 'maintenance/x/rounds', 'maintenance'], ['post', 'maintenance/x/confirm', 'maintenance'],
         ['get', 'maintenance-payouts', 'payouts'], ['post', 'maintenance/x/payout', 'payouts'], ['post', 'maintenance-payouts/x/approve', 'payouts'],
@@ -105,12 +103,11 @@ class ModuleGatingTest extends PmsTestCase
     {
         $this->meter();
         $this->switchOff('utilities');
-        $this->as($this->w->managerA)->getJson('/api/v1/meters/bill-runs')->assertForbidden();
+        $this->as($this->w->managerA)->getJson('/api/v1/meters/m1/credit-history')->assertForbidden();
 
         $this->as($this->superadmin)->putJson('/api/v1/modules/utilities', ['enabled' => true])->assertOk();
 
-        $this->as($this->w->managerA)->getJson('/api/v1/meters/bill-runs')->assertOk();
-        $this->as($this->w->managerA)->postJson('/api/v1/meters/m1/bill-preview')->assertOk()->assertJsonPath('data.ok', true);
+        $this->as($this->w->managerA)->getJson('/api/v1/meters/m1/credit-history')->assertOk();
     }
 
     public function test_an_unrelated_module_being_off_does_not_touch_these_routes(): void
@@ -131,27 +128,6 @@ class ModuleGatingTest extends PmsTestCase
     }
 
     // ---- scheduled commands -------------------------------------------------------------------------------
-
-    public function test_the_monthly_utility_billing_does_nothing_while_utilities_is_off_and_bills_once_it_is_on(): void
-    {
-        Invoice::query()->delete();
-        Lease::query()->where('id', 'lease_b')->delete();
-        Lease::query()->where('id', 'lease_a')->update(['startDate' => '2026-01-01', 'endDate' => '2027-01-01', 'status' => 'active']);
-        $this->meter();
-        $this->switchOff('utilities');
-
-        $code = Artisan::call('pms:bill-utilities');
-
-        $this->assertSame(0, $code);
-        $this->assertStringContainsString('Skipped: the Utilities & meters module is turned off.', Artisan::output());
-        $this->assertSame(0, Invoice::query()->count());
-        $this->assertNull(Meter::query()->find('m1')->billedReading);
-
-        $this->as($this->superadmin)->putJson('/api/v1/modules/utilities', ['enabled' => true])->assertOk();
-        // (a new application instance per command run would also re-read the switch; here the scoped instance is reset by the request above)
-        Artisan::call('pms:bill-utilities');
-        $this->assertSame(1, Invoice::query()->count());
-    }
 
     public function test_the_other_scheduled_commands_skip_their_work_while_their_module_is_off(): void
     {
@@ -208,33 +184,17 @@ class ModuleGatingTest extends PmsTestCase
         $this->assertSame(250.0, Meter::query()->find('m1')->currentReading);
     }
 
-    public function test_ending_a_tenancy_with_utilities_off_still_ends_it_but_raises_no_final_bill(): void
+    public function test_ending_a_tenancy_with_utilities_off_still_ends_it_and_raises_no_invoice(): void
     {
         Invoice::query()->delete();
         $this->meter();
         $this->switchOff('utilities');
 
         $this->as($this->w->managerA)->postJson('/api/v1/leases/lease_a/terminate')
-            ->assertOk()->assertJsonPath('meta.finalBill', null);
+            ->assertOk()->assertJsonPath('meta.creditShortfall', null);
 
         $this->assertSame('terminated', Lease::query()->find('lease_a')->status);
         $this->assertSame(0, Invoice::query()->count());
-        $this->assertNull(Meter::query()->find('m1')->billedReading, 'the use stays unbilled');
-    }
-
-    public function test_the_final_bill_for_an_expired_lease_is_not_raised_while_utilities_is_off(): void
-    {
-        Invoice::query()->delete();
-        $this->meter();
-        $lease = Lease::query()->find('lease_a');
-        $lease->update(['status' => 'expired', 'startDate' => '2025-01-01', 'endDate' => '2026-11-10']);
-
-        $this->switchOff('utilities');
-        $this->assertNull(app(UtilityBillingService::class)->billFinal('system', $lease->refresh()));
-        $this->assertSame(0, Invoice::query()->count());
-
-        $this->as($this->superadmin)->putJson('/api/v1/modules/utilities', ['enabled' => true])->assertOk();
-        $this->assertNotNull(app(UtilityBillingService::class)->billFinal('system', $lease->refresh()), 'and is raised once the module is back on');
     }
 
     public function test_ending_a_tenancy_with_utilities_on_still_takes_the_closing_readings(): void

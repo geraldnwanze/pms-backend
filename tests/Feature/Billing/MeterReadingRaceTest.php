@@ -46,17 +46,17 @@ class MeterReadingRaceTest extends PmsTestCase
         return $this->as($this->w->managerA)->postJson('/api/v1/meters/m1/readings', ['value' => $value, 'date' => '2026-11-15']);
     }
 
-    public function test_a_reading_does_not_undo_a_bill_that_lands_while_it_is_being_logged(): void
+    public function test_a_reading_does_not_undo_a_charge_that_lands_while_it_is_being_logged(): void
     {
-        // Billing runs in the gap: the tenant is billed up to 250 (marker moves from "never billed" to 250).
+        // Another reading's charge lands in the gap: the meter is charged up to 250 (marker moves from "never charged" to 250).
         $this->whenFirstLoaded(fn () => DB::table('meters')->where('id', 'm1')->update(['billedReading' => 250, 'billedAt' => '2026-11-15']));
 
         $this->log(300)->assertCreated();
 
         $m = Meter::query()->find('m1');
-        $this->assertSame(250.0, $m->billedReading, 'the marker the bill set must survive');
         $this->assertSame(300.0, $m->currentReading);
-        $this->assertSame(50.0, $m->unbilledUnits);                              // only the new 50, so nothing is billed twice
+        $this->assertSame(300.0, $m->billedReading);                             // charged up to 300 now
+        $this->assertSame(-3_000, $m->creditBalance);                            // only the new 50 kWh × ₦60, so nothing is charged twice
     }
 
     public function test_two_readings_logged_at_once_both_end_up_in_the_history(): void
@@ -79,7 +79,7 @@ class MeterReadingRaceTest extends PmsTestCase
         $this->log(300)->assertCreated()->assertJsonPath('data.currentReading', 300)->assertJsonPath('data.previousReading', 250);
 
         $this->assertCount(3, Meter::query()->find('m1')->history);
-        $this->assertSame(100.0, Meter::query()->find('m1')->billedReading);       // a never-billed meter keeps its starting point
+        $this->assertSame(300.0, Meter::query()->find('m1')->billedReading);       // a meter never charged takes its first reading as the starting point
     }
 
     public function test_a_reading_is_still_refused_for_someone_who_may_not_edit_the_meter(): void

@@ -65,7 +65,7 @@ class ApiDocsTest extends PmsTestCase
         $this->assertStringStartsWith('3.', $spec['openapi']);
         $this->assertCount(1, $spec['servers']);
         $this->assertStringEndsWith('/api/v1', $spec['servers'][0]['url']);
-        foreach (['/auth/login', '/modules', '/bootstrap', '/meters/bill-all', '/payments/submit', '/leases/{id}/terminate'] as $path) {
+        foreach (['/auth/login', '/modules', '/bootstrap', '/meters/{id}/credit', '/payments/submit', '/leases/{id}/terminate'] as $path) {
             $this->assertArrayHasKey($path, $spec['paths'], $path);
         }
         // The legacy /api/* demo routes (login, me, sync, a route per collection) are not in it.

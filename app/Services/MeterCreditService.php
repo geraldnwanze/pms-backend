@@ -25,6 +25,12 @@ use Throwable;
  */
 class MeterCreditService
 {
+    /** Days a tenant has to pay an invoice for use past their credit. */
+    public const DUE_DAYS = 14;
+
+    /** How long after a tenancy ends its last tenant is still the one answerable for the unit's meters (readings taken at move-out). */
+    public const FINAL_BILL_DAYS = 60;
+
     /** The most one top-up may be, so a slipped digit cannot put millions on a meter. */
     public const MAX_TOPUP = 10_000_000;
 
@@ -84,39 +90,6 @@ class MeterCreditService
         return $locked;
     }
 
-    /**
-     * Make a postpaid meter prepaid. Anything read but not yet billed must be billed first (it is the tenant's debt and would otherwise
-     * be forgotten), and the meter needs a rate, since that is what turns credit into units. It starts with no credit.
-     */
-    public function switchToPrepaid(User $user, string $meterId): Meter
-    {
-        $meter = $this->writable($user, $meterId, requirePrepaid: false);
-
-        return $this->switchLocked($meter->id, $user->id, $user);
-    }
-
-    /** The same switch for the command line, which acts for no user. */
-    public function switchForSystem(string $meterId): Meter
-    {
-        return $this->switchLocked($meterId, null, null);
-    }
-
-    private function switchLocked(string $meterId, ?string $byId, ?User $user): Meter
-    {
-        $locked = $this->inLock($meterId, function (Meter $m) use ($byId) {
-            abort_if($m->prepaid, 422, 'This meter is already prepaid.');
-            abort_if((float) $m->ratePerUnit <= 0, 422, 'Set the rate per unit first: it is what turns credit into units.');
-            abort_if($m->unbilledUnits > 0, 422, "Meter {$m->meterNumber} has {$m->unbilledUnits} units read but not yet billed. Bill them first, then switch it.");
-
-            $m->forceFill(['prepaid' => true, 'creditBalance' => 0, 'billedReading' => $m->currentReading])->save();
-            $this->post($m, 'opening', 0, ['note' => 'Switched to prepaid.', 'date' => now()->toDateString(), 'createdById' => $byId]);
-        }, mustBePrepaid: false);
-
-        $this->audit->record($user ?? 'system', 'edit', 'Meter', $locked->id, "Switched meter {$locked->meterNumber} to prepaid");
-
-        return $locked;
-    }
-
     // ---- What an online payment does -------------------------------------------------------------------------------------
 
     /**
@@ -134,7 +107,7 @@ class MeterCreditService
             }
 
             $meter = $locked->meterId ? Meter::query()->whereKey($locked->meterId)->lockForUpdate()->first() : null;
-            abort_unless($meter && $meter->prepaid, 422, 'This payment is for a meter that can no longer take credit. Nothing was added; contact support with the payment reference.');
+            abort_unless($meter, 422, 'This payment is for a meter that can no longer take credit. Nothing was added; contact support with the payment reference.');
 
             $this->post($meter, 'topup', (int) $locked->amount, [
                 'method' => 'online', 'reference' => $locked->gatewayReference, 'paymentId' => $locked->id,
@@ -168,7 +141,7 @@ class MeterCreditService
     /**
      * When a tenancy ends, a meter that was used past its credit is the leaving tenant's debt: it is invoiced to them (one invoice for the
      * unit, a line for each meter) and the meter is brought back to nothing, in one transaction, so the next tenant does not start owing it.
-     * Like the final bill for postpaid meters it is raised only when nobody else holds the unit now, and it never throws: ending a tenancy
+     * It is raised only when nobody else holds the unit now, and it never throws: ending a tenancy
      * must not fail because this could not run. Credit that is left over is not touched here (it is the tenant's money: see refund()).
      */
     public function settleOnMoveOut(User|string $actor, Lease $lease, ?Carbon $today = null): ?Invoice
@@ -180,12 +153,12 @@ class MeterCreditService
         $today = ($today ?? Carbon::today())->copy()->startOfDay();
 
         try {
-            if (app(UtilityBillingService::class)->responsibleLease($lease->unitId, $today)?->id !== $lease->id || $lease->holdsUnitOn($today)) {
+            if ($this->responsibleLease($lease->unitId, $today)?->id !== $lease->id || $lease->holdsUnitOn($today)) {
                 return null;
             }
 
             $invoice = DB::transaction(function () use ($actor, $lease, $today) {
-                $owing = Meter::query()->where('unitId', $lease->unitId)->where('prepaid', true)->where('creditBalance', '<', 0)->orderBy('id')->lockForUpdate()->get();
+                $owing = Meter::query()->where('unitId', $lease->unitId)->where('creditBalance', '<', 0)->orderBy('id')->lockForUpdate()->get();
                 if ($owing->isEmpty()) {
                     return null;
                 }
@@ -199,7 +172,7 @@ class MeterCreditService
                 $invoice = Invoice::query()->create([
                     'id' => $id, 'code' => 'INV-'.Str::upper(substr($id, -5)),
                     'leaseId' => $lease->id, 'unitId' => $lease->unitId, 'propertyId' => $lease->propertyId, 'tenantId' => $lease->tenantId,
-                    'issueDate' => $today->toDateString(), 'dueDate' => $today->copy()->addDays(UtilityBillingService::DUE_DAYS)->toDateString(),
+                    'issueDate' => $today->toDateString(), 'dueDate' => $today->copy()->addDays(self::DUE_DAYS)->toDateString(),
                     'lineItems' => $items, 'total' => (int) collect($items)->sum('amount'), 'amountPaid' => 0, 'status' => 'unpaid', 'cycle' => 'custom',
                 ]);
 
@@ -283,7 +256,7 @@ class MeterCreditService
      */
     public function settlementOf(Lease $lease): array
     {
-        return Meter::query()->where('unitId', $lease->unitId)->where('prepaid', true)->orderBy('id')->get()->map(fn (Meter $m) => [
+        return Meter::query()->where('unitId', $lease->unitId)->orderBy('id')->get()->map(fn (Meter $m) => [
             'meterId' => $m->id, 'meterNumber' => $m->meterNumber, 'type' => $m->type, 'unitOfMeasure' => $m->unitOfMeasure,
             'balance' => (int) $m->creditBalance,
             'state' => match (true) {
@@ -303,7 +276,7 @@ class MeterCreditService
      */
     public function chargeUsage(Meter $meter, string $date, ?string $byId = null): void
     {
-        if (! $meter->prepaid || $meter->currentReading === null) {
+        if ($meter->currentReading === null) {
             return;
         }
 
@@ -350,26 +323,44 @@ class MeterCreditService
             ])->all();
     }
 
+    // ---- Who is responsible for a unit -----------------------------------------------------------------------------------
+
+    /** The tenant answerable for a unit on this day: whoever holds it, else the one who left within FINAL_BILL_DAYS. */
+    private function responsibleLease(string $unitId, Carbon $today): ?Lease
+    {
+        $holding = Lease::query()->where('unitId', $unitId)->whereIn('status', LeaseService::CURRENT)
+            ->where('startDate', '<=', $today->toDateString())->where('endDate', '>=', $today->toDateString())
+            ->orderByDesc('startDate')->first();
+
+        return $holding ?? Lease::query()->where('unitId', $unitId)->get()
+            ->filter(fn (Lease $l) => $this->endedRecently($l, $today))
+            ->sortByDesc(fn (Lease $l) => $l->endedOn($today))->first();
+    }
+
+    private function endedRecently(Lease $lease, Carbon $today): bool
+    {
+        $ended = $lease->endedOn($today);
+
+        return $ended !== null && $ended <= $today->toDateString()
+            && Carbon::parse($ended)->startOfDay()->addDays(self::FINAL_BILL_DAYS)->greaterThanOrEqualTo($today);
+    }
+
     // ---- Internals -------------------------------------------------------------------------------------------------------
 
-    /** The meter, for someone who may change it, and (unless told otherwise) prepaid. */
-    private function writable(User $user, string $meterId, bool $requirePrepaid = true): Meter
+    /** The meter, for someone who may change it. */
+    private function writable(User $user, string $meterId): Meter
     {
         $meter = $this->meters->find($user, $meterId);
         $this->meters->assertMayBill($user, $meter);
-        abort_if($requirePrepaid && ! $meter->prepaid, 422, 'This meter is not prepaid.');
 
         return $meter;
     }
 
     /** Run something against the meter re-read under its row lock, and return it as it is afterwards. */
-    private function inLock(string $meterId, callable $work, bool $mustBePrepaid = true): Meter
+    private function inLock(string $meterId, callable $work): Meter
     {
-        return DB::transaction(function () use ($meterId, $work, $mustBePrepaid) {
+        return DB::transaction(function () use ($meterId, $work) {
             $meter = Meter::query()->whereKey($meterId)->lockForUpdate()->firstOrFail();
-            if ($mustBePrepaid) {
-                abort_unless($meter->prepaid, 422, 'This meter is not prepaid.');
-            }
             $work($meter);
 
             return $meter->refresh();

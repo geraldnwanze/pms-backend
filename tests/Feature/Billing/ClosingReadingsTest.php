@@ -10,7 +10,7 @@ use App\Models\Tenant;
 use Illuminate\Support\Carbon;
 use Tests\PmsTestCase;
 
-/** The readings taken at move-out are saved in the same step that ends the tenancy, so the final bill is raised on them. */
+/** The readings taken at move-out are saved in the same step that ends the tenancy, so what they use comes off the meters' credit. */
 class ClosingReadingsTest extends PmsTestCase
 {
     protected function setUp(): void
@@ -21,16 +21,16 @@ class ClosingReadingsTest extends PmsTestCase
         Lease::query()->where('id', 'lease_b')->delete();
         Lease::query()->where('id', 'lease_a')->update(['startDate' => '2026-01-01', 'endDate' => '2027-01-01', 'status' => 'active']);
 
-        // Billed from the reading before the last one: m1 has 150 kWh waiting (₦9,000), m2 has 10 m³ (₦2,000).
+        // Both meters are charged up to their latest reading: m1 has ₦20,000 of credit at ₦60 a kWh, m2 has ₦1,000 at ₦200 a m³.
         $this->meter('m1');
-        $this->meter('m2', ['type' => 'water', 'unitOfMeasure' => 'm³', 'previousReading' => 10, 'currentReading' => 20, 'ratePerUnit' => 200]);
+        $this->meter('m2', ['type' => 'water', 'unitOfMeasure' => 'm³', 'previousReading' => 10, 'currentReading' => 20, 'billedReading' => 20, 'ratePerUnit' => 200, 'creditBalance' => 1_000]);
     }
 
     private function meter(string $id, array $over = []): Meter
     {
         return Meter::query()->create($over + [
             'id' => $id, 'propertyId' => 'prop_a', 'unitId' => 'unit_a', 'type' => 'electricity', 'meterNumber' => strtoupper($id),
-            'unitOfMeasure' => 'kWh', 'previousReading' => 100, 'currentReading' => 250, 'ratePerUnit' => 60, 'history' => [],
+            'unitOfMeasure' => 'kWh', 'previousReading' => 100, 'currentReading' => 250, 'billedReading' => 250, 'ratePerUnit' => 60, 'creditBalance' => 20_000, 'history' => [],
         ]);
     }
 
@@ -49,20 +49,34 @@ class ClosingReadingsTest extends PmsTestCase
         $this->assertSame(20.0, Meter::query()->find('m2')->currentReading);
         $this->assertSame([], Meter::query()->find('m1')->history);
         $this->assertSame([], Meter::query()->find('m2')->history);
+        $this->assertSame([20_000, 1_000], [Meter::query()->find('m1')->creditBalance, Meter::query()->find('m2')->creditBalance]);
         $this->assertSame(0, Invoice::query()->count());
     }
 
-    public function test_the_closing_readings_are_logged_and_the_final_bill_is_raised_on_them(): void
+    public function test_the_closing_readings_are_logged_and_their_use_comes_off_the_credit(): void
     {
         $r = $this->terminate(['closingReadings' => [['meterId' => 'm1', 'value' => 300], ['meterId' => 'm2', 'value' => 24]]])->assertOk();
 
-        $invoice = Invoice::query()->firstOrFail();
-        $this->assertSame(12_000 + 2_800, $invoice->total);                          // 200 kWh × ₦60 and 14 m³ × ₦200: from where each was last billed to the closing reading
-        $this->assertSame('ten_ada', $invoice->tenantId);
+        $this->assertSame(17_000, Meter::query()->find('m1')->creditBalance);       // 50 kWh × ₦60 off ₦20,000
+        $this->assertSame(200, Meter::query()->find('m2')->creditBalance);          // 4 m³ × ₦200 off ₦1,000
         $this->assertSame(300.0, Meter::query()->find('m1')->billedReading);
         $this->assertSame(24.0, Meter::query()->find('m2')->billedReading);
         $this->assertSame('terminated', Lease::query()->find('lease_a')->status);
-        $r->assertJsonPath('meta.finalBill.id', $invoice->id)->assertJsonPath('meta.finalBill.code', $invoice->code)->assertJsonPath('meta.finalBill.total', 14_800);
+        $this->assertSame(0, Invoice::query()->count(), 'nothing is owed: the credit covered it');
+        $r->assertJsonPath('meta.creditShortfall', null);
+    }
+
+    public function test_use_past_the_credit_is_invoiced_to_the_leaving_tenant(): void
+    {
+        Meter::query()->where('id', 'm2')->update(['creditBalance' => 500]);
+
+        $r = $this->terminate(['closingReadings' => [['meterId' => 'm2', 'value' => 24]]])->assertOk();
+
+        $invoice = Invoice::query()->firstOrFail();
+        $this->assertSame(300, $invoice->total);                                    // 4 m³ × ₦200 = ₦800 against ₦500 of credit
+        $this->assertSame('ten_ada', $invoice->tenantId);
+        $this->assertSame(0, Meter::query()->find('m2')->creditBalance);
+        $r->assertJsonPath('meta.creditShortfall.id', $invoice->id)->assertJsonPath('meta.creditShortfall.total', 300);
     }
 
     public function test_each_closing_reading_goes_into_the_meters_history_dated_today(): void
@@ -79,7 +93,7 @@ class ClosingReadingsTest extends PmsTestCase
         $this->terminate(['closingReadings' => [['meterId' => 'm1', 'value' => 250]]])->assertOk();
 
         $this->assertSame([], Meter::query()->find('m1')->history);
-        $this->assertSame(9_000 + 2_000, Invoice::query()->firstOrFail()->total);       // what was already waiting is still billed
+        $this->assertSame(20_000, Meter::query()->find('m1')->creditBalance);
     }
 
     public function test_the_audit_trail_says_how_many_meters_had_closing_readings(): void
@@ -89,12 +103,12 @@ class ClosingReadingsTest extends PmsTestCase
         $this->assertTrue(AuditLog::query()->where('summary', 'Terminated lease LSE-A (closing readings logged for 2 meters)')->exists());
     }
 
-    public function test_without_closing_readings_it_works_as_before_and_bills_what_is_waiting(): void
+    public function test_without_closing_readings_it_works_as_before_and_nothing_is_billed(): void
     {
         $r = $this->terminate()->assertOk();
 
-        $this->assertSame(11_000, Invoice::query()->firstOrFail()->total);
-        $r->assertJsonPath('meta.finalBill.total', 11_000);
+        $this->assertSame(0, Invoice::query()->count());
+        $r->assertJsonPath('meta.creditShortfall', null);
         $this->assertTrue(AuditLog::query()->where('summary', 'Terminated lease LSE-A')->exists());
     }
 
@@ -148,7 +162,7 @@ class ClosingReadingsTest extends PmsTestCase
 
     // ---- when the unit has someone else in it --------------------------------------------------------------------
 
-    public function test_if_the_next_tenant_is_already_in_the_readings_are_kept_but_no_final_bill_is_raised(): void
+    public function test_if_the_next_tenant_is_already_in_the_readings_are_kept_and_nothing_is_billed(): void
     {
         Tenant::query()->create(['id' => 'ten_new', 'name' => 'Nia New', 'email' => 'nia@tenant.test', 'phone' => '0800000009', 'createdAt' => '2026-11-01']);
         Lease::query()->create([
@@ -159,16 +173,8 @@ class ClosingReadingsTest extends PmsTestCase
         $r = $this->terminate(['closingReadings' => [['meterId' => 'm1', 'value' => 300]]])->assertOk();
 
         $this->assertSame(0, Invoice::query()->count());
-        $r->assertJsonPath('meta.finalBill', null);
+        $r->assertJsonPath('meta.creditShortfall', null);
         $this->assertSame(300.0, Meter::query()->find('m1')->currentReading);            // the reading staff took is still on record
         $this->assertSame('terminated', Lease::query()->find('lease_a')->status);
-    }
-
-    public function test_when_nothing_is_waiting_there_is_no_final_bill(): void
-    {
-        Meter::query()->where('id', 'm1')->update(['billedReading' => 250]);
-        Meter::query()->where('id', 'm2')->update(['billedReading' => 20]);
-
-        $this->terminate()->assertOk()->assertJsonPath('meta.finalBill', null);
     }
 }

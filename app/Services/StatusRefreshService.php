@@ -17,7 +17,7 @@ class StatusRefreshService
     /** A lease ending within this many days is "expiring" (same window as the seeded data and the reminders). */
     public const EXPIRING_WINDOW_DAYS = 60;
 
-    public function __construct(private InvoiceService $invoices, private UtilityBillingService $utilities) {}
+    public function __construct(private InvoiceService $invoices) {}
 
     /** @return array{overdue:int,reopened:int,expired:int,expiring:int,reactivated:int,finalBills:int} */
     public function refresh(bool $dryRun = false, ?Carbon $today = null): array
@@ -79,10 +79,7 @@ class StatusRefreshService
                     if (! $dryRun) {
                         $lease->forceFill(['status' => $want])->save();
 
-                        // A tenancy that has just run out: bill what is still unbilled on its unit to the tenant who is leaving.
-                        if ($want === 'expired' && $this->utilities->billFinal('system', $lease->refresh(), $today)) {
-                            $out['finalBills']++;
-                        }
+                        // A tenancy that has just run out: meters used past their credit are the tenant who is leaving's debt.
                         if ($want === 'expired' && app(MeterCreditService::class)->settleOnMoveOut('system', $lease->refresh(), $today)) {
                             $out['finalBills']++;
                         }
