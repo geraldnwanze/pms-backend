@@ -308,6 +308,26 @@ POST   /api/v1/invitations/{member}/decline
 - `bootstrap` also returns `memberships` (all of the user's rows) and
   `invitations` (pending), keyed alongside the data collections.
 
+#### A tenant's household
+
+```
+GET    /api/v1/household                          the family I have invited (invited + joined)
+POST   /api/v1/household/invitations              { email, relation[, leaseId] }   tenant only
+DELETE /api/v1/household/{member}                 the tenant removes someone (or withdraws an unanswered invite)
+POST   /api/v1/household/{member}/leave           a family member leaves
+```
+
+- A tenant invites up to **5** family members (`MembershipService::MAX_HOUSEHOLD`, invited and joined both count) to their current tenancy.
+  The row is an ordinary `tenant` membership with `household = true`, `relation` (spouse, partner, child, parent, sibling, relative, other)
+  and the **tenant's own `tenantId`**, so a family member reads and acts on the same record: the lease, bills, meters and notices,
+  paying and meter top-ups, maintenance requests, messages. Nothing else in the app needed to change for that.
+- What a family member cannot do (`User::isHouseholdOnly()`): set up or cancel **auto-debit**, **save a card** when paying, or invite anyone.
+  Someone who is a tenant in their own right somewhere as well keeps the tenant's powers for that tenancy.
+- Accepting links `users.tenantId` to the tenant's record (so the portal resolves, as for a tenant); removing or leaving clears it again unless
+  they hold that tenancy another way. The tenant and the property manager get an in-app notice when someone joins. Managers still see the
+  rows in the property team list (`household: true`) and can remove them there.
+- Same address rules as any invitation: verified email to accept, one email is one organization, no duplicates, not the tenant's own address.
+
 Seeding is **fresh-start**: only `admin_1`, `owner_1`, `owner_2` get accounts
 (password `password`); all property data is kept and owner memberships are
 generated from each property's `owners`. Managers/agents/tenants are rebuilt

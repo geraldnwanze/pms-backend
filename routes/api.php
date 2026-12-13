@@ -177,6 +177,10 @@ Route::prefix('v1')->group(function () {
         Route::post('/notifications/read-all', [WorkflowController::class, 'markAllNotificationsRead']);
 
         // --- Team membership & invitations ---
+        Route::get('/household', [MembershipController::class, 'household']);
+        Route::post('/household/invitations', [MembershipController::class, 'inviteHousehold'])->middleware('throttle:20,1');
+        Route::delete('/household/{member}', [MembershipController::class, 'removeHousehold']);
+        Route::post('/household/{member}/leave', [MembershipController::class, 'leaveHousehold']);
         Route::get('/invitations', [MembershipController::class, 'myInvitations']);
         Route::post('/invitations/{member}/accept', [MembershipController::class, 'accept']);
         Route::post('/invitations/{member}/decline', [MembershipController::class, 'decline']);

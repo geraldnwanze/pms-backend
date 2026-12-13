@@ -25,6 +25,8 @@ return new class extends Migration
             $t->string('role');                          // owner|manager|agent|finance|maintenance|tenant
             $t->string('status')->default('invited');    // invited|active|declined|revoked
             $t->string('tenantId')->nullable();          // links a tenant-role member to a tenants row
+            $t->boolean('household')->default(false);    // a tenant's family member: acts for that tenant record, without the money setup
+            $t->string('relation')->nullable();          // household: how they are related (spouse, child...)
             $t->string('invitedById')->nullable();
             $t->string('invitedAt')->nullable();
             $t->string('respondedAt')->nullable();

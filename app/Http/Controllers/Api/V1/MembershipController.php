@@ -40,6 +40,38 @@ class MembershipController extends Controller
         return $this->message('Member removed.');
     }
 
+    // ---- A tenant's household ---------------------------------------------
+
+    public function household(Request $request): JsonResponse
+    {
+        return $this->ok($this->memberships->householdOf($request->user()), 'Your household.');
+    }
+
+    public function inviteHousehold(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'email' => ['required', 'email'],
+            'relation' => ['required', 'in:'.implode(',', MembershipService::RELATIONS)],
+            'leaseId' => ['sometimes', 'nullable', 'string'],
+        ]);
+
+        return $this->created($this->memberships->inviteHousehold($request->user(), $data['email'], $data['relation'], $data['leaseId'] ?? null), 'Invitation sent.');
+    }
+
+    public function removeHousehold(Request $request, string $member): JsonResponse
+    {
+        $this->memberships->removeHousehold($request->user(), $member);
+
+        return $this->message('Removed from your household.');
+    }
+
+    public function leaveHousehold(Request $request, string $member): JsonResponse
+    {
+        $this->memberships->leaveHousehold($request->user(), $member);
+
+        return $this->message('You have left the household.');
+    }
+
     // ---- Invitee -------------------------------------------------------
 
     public function myInvitations(Request $request): JsonResponse
