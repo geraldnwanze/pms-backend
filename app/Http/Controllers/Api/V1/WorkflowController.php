@@ -10,6 +10,7 @@ use App\Services\ExpenseService;
 use App\Services\InvoiceService;
 use App\Services\LeaseService;
 use App\Services\MessageService;
+use App\Services\MeterCreditService;
 use App\Services\MeterService;
 use App\Services\NotificationCrudService;
 use App\Services\TaskService;
@@ -86,6 +87,44 @@ class WorkflowController extends Controller
         ]);
 
         return $this->created(new EntityResource($this->meters->addReading($request->user(), $id, (float) $data['value'], $data['date'])), 'Reading recorded.');
+    }
+
+    /** POST /meters/{id}/credit: credit a prepaid meter with money received outside the app. */
+    public function topUpMeter(Request $request, string $id): JsonResponse
+    {
+        $data = $request->validate([
+            'amount' => ['required', 'integer', 'min:1', 'max:'.MeterCreditService::MAX_TOPUP],
+            'method' => ['required', 'in:'.implode(',', MeterCreditService::METHODS)],
+            'reference' => ['nullable', 'string', 'max:120'],
+            'note' => ['nullable', 'string', 'max:500'],
+            'date' => ['nullable', 'date'],
+        ]);
+
+        $meter = app(MeterCreditService::class)->topUp($request->user(), $id, (int) $data['amount'], $data['method'], $data['reference'] ?? null, $data['note'] ?? null, $data['date'] ?? null);
+
+        return $this->created(new EntityResource($meter), 'Credit added.');
+    }
+
+    /** POST /meters/{id}/adjust: correct a prepaid meter's credit, up or down, with a reason. */
+    public function adjustMeterCredit(Request $request, string $id): JsonResponse
+    {
+        $data = $request->validate(['amount' => ['required', 'integer', 'not_in:0'], 'note' => ['required', 'string', 'max:500']]);
+
+        return $this->created(new EntityResource(app(MeterCreditService::class)->adjust($request->user(), $id, (int) $data['amount'], $data['note'])), 'Credit adjusted.');
+    }
+
+    /** POST /meters/{id}/prepaid: switch a postpaid meter to prepaid (its unbilled use must be billed first). */
+    public function makeMeterPrepaid(Request $request, string $id): JsonResponse
+    {
+        return $this->ok(new EntityResource(app(MeterCreditService::class)->switchToPrepaid($request->user(), $id)), 'Meter is now prepaid.');
+    }
+
+    /** GET /meters/{id}/credit-history: what has gone in and come off a prepaid meter's credit, newest first. */
+    public function meterCreditHistory(Request $request, string $id): JsonResponse
+    {
+        $data = $request->validate(['limit' => ['nullable', 'integer', 'min:1', 'max:200']]);
+
+        return $this->ok(app(MeterCreditService::class)->history($request->user(), $id, (int) ($data['limit'] ?? 100)), 'Credit history retrieved.');
     }
 
     public function deposit(Request $request, string $id): JsonResponse

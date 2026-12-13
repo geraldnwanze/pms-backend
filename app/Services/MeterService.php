@@ -25,7 +25,8 @@ class MeterService extends CrudService
 
     protected string $idPrefix = 'mtr';
 
-    protected array $createDefaults = ['history' => []];
+    /** Every new meter is prepaid, with no credit yet: the app does not bill meters by invoice any more. */
+    protected array $createDefaults = ['history' => [], 'prepaid' => true, 'creditBalance' => 0];
 
     protected bool $tenantUnitScoped = true;
 
@@ -44,6 +45,20 @@ class MeterService extends CrudService
 
         return Lease::query()->whereIn('tenantId', $tenantIds ?: ['__none__'])->whereIn('status', LeaseService::CURRENT)
             ->where('startDate', '<=', $today)->where('endDate', '>=', $today)->pluck('unitId');
+    }
+
+    protected function prepareForCreate(User $user, array $data): array
+    {
+        $data = parent::prepareForCreate($user, $data);
+
+        // Whatever the client sends, a new meter starts prepaid with nothing on it, and a reading it arrives with is its starting point.
+        $data['prepaid'] = true;
+        $data['creditBalance'] = 0;
+        if (($data['currentReading'] ?? null) !== null) {
+            $data['billedReading'] = $data['currentReading'];
+        }
+
+        return $data;
     }
 
     /**
@@ -82,8 +97,13 @@ class MeterService extends CrudService
         $found = $this->locate($user, $id);
         $this->authorize($user, 'update', $found);
 
-        return DB::transaction(function () use ($id, $value, $date) {
+        $userId = $user->id;
+
+        return DB::transaction(function () use ($id, $value, $date, $userId) {
             $meter = Meter::query()->whereKey($id)->lockForUpdate()->firstOrFail();
+
+            // A prepaid meter turns use into naira at its rate, so without one a reading could not be charged and would be lost.
+            abort_if($meter->prepaid && (float) $meter->ratePerUnit <= 0, 422, 'Set the rate per unit on this meter before recording a reading: it is what the use is charged at.');
 
             $history = $meter->history ?? [];
             $history[] = ['date' => $date, 'value' => $value];
@@ -95,6 +115,9 @@ class MeterService extends CrudService
                 'currentReading' => $value,
                 'history' => $history,
             ]);
+
+            // A prepaid meter's use comes off its credit in the same transaction (and under the same lock) as the reading is stored.
+            app(MeterCreditService::class)->chargeUsage($meter->refresh(), $date, $userId);
 
             return $meter->refresh();
         });
@@ -109,7 +132,7 @@ class MeterService extends CrudService
      */
     public function billableBy(User $user, ?array $propertyIds = null): Collection
     {
-        $query = $this->scopeQuery(Meter::query(), $user)->whereNotNull('unitId')->whereNotNull('currentReading')->orderBy('id');
+        $query = $this->scopeQuery(Meter::query(), $user)->where('prepaid', false)->whereNotNull('unitId')->whereNotNull('currentReading')->orderBy('id');
 
         if ($propertyIds !== null) {
             $query->whereIn('propertyId', $propertyIds);

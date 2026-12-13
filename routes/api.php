@@ -169,6 +169,10 @@ Route::prefix('v1')->group(function () {
         Route::get('/meters/bill-runs', [WorkflowController::class, 'billRuns'])->middleware('module:utilities');
         Route::post('/meters/{id}/bill-preview', [WorkflowController::class, 'previewMeterBill'])->middleware('module:utilities');
         Route::post('/meters/{id}/bill', [WorkflowController::class, 'billMeter'])->middleware('module:utilities');
+        Route::post('/meters/{id}/credit', [WorkflowController::class, 'topUpMeter'])->middleware(['module:utilities', 'throttle:60,1']);
+        Route::post('/meters/{id}/adjust', [WorkflowController::class, 'adjustMeterCredit'])->middleware(['module:utilities', 'throttle:30,1']);
+        Route::post('/meters/{id}/prepaid', [WorkflowController::class, 'makeMeterPrepaid'])->middleware(['module:utilities', 'throttle:30,1']);
+        Route::get('/meters/{id}/credit-history', [WorkflowController::class, 'meterCreditHistory'])->middleware('module:utilities');
         Route::post('/tasks/{id}/toggle', [WorkflowController::class, 'toggleTask'])->middleware('module:planner');
         Route::post('/messages/mark-thread-read', [WorkflowController::class, 'markThreadRead'])->middleware('module:communications');
         Route::post('/notifications/{id}/read', [WorkflowController::class, 'markNotificationRead']);

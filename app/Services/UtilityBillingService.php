@@ -54,7 +54,7 @@ class UtilityBillingService
         $today = ($today ?? Carbon::today())->copy()->startOfDay();
         $out = ['invoices' => 0, 'meters' => 0, 'total' => 0, 'skipped' => [], 'log' => []];
 
-        Meter::query()->whereNotNull('unitId')->whereNotNull('currentReading')->orderBy('id')->get()
+        Meter::query()->where('prepaid', false)->whereNotNull('unitId')->whereNotNull('currentReading')->orderBy('id')->get()
             ->groupBy('unitId')->each(function ($meters, $unitId) use ($dryRun, $today, &$out) {
                 if ($meters->every(fn (Meter $m) => $m->unbilledUnits <= 0 && $m->currentReading >= (float) $m->billedUpTo())) {
                     return;
@@ -221,6 +221,7 @@ class UtilityBillingService
     public function billMeter(User $user, string $meterId): Invoice
     {
         $meter = Meter::query()->findOrFail($meterId);
+        abort_if($meter->prepaid, 422, 'This meter is prepaid: its use comes off its credit, not off an invoice.');
         abort_unless($meter->unitId, 422, 'This meter is not attached to a unit, so there is no tenant to bill.');
         app(MeterService::class)->assertMayBill($user, $meter);
 
@@ -242,6 +243,9 @@ class UtilityBillingService
     {
         $meter = Meter::query()->findOrFail($meterId);
         app(MeterService::class)->assertMayBill($user, $meter);
+        if ($meter->prepaid) {
+            return ['ok' => false, 'reason' => 'This meter is prepaid: its use comes off its credit, not off an invoice.'];
+        }
         $today = ($today ?? Carbon::today())->copy()->startOfDay();
 
         if (! $meter->unitId) {
@@ -297,7 +301,7 @@ class UtilityBillingService
 
         $invoice = DB::transaction(function () use ($unitId, $meterIds, $today, $strict, $dryRun, $holder, &$result) {
             // Locked so two runs (or a run and a click) cannot bill the same reading twice.
-            $meters = Meter::query()->whereIn('id', $meterIds)->where('unitId', $unitId)->orderBy('id')->lockForUpdate()->get();
+            $meters = Meter::query()->whereIn('id', $meterIds)->where('prepaid', false)->where('unitId', $unitId)->orderBy('id')->lockForUpdate()->get();
             $lease = $holder ?? $this->responsibleLease($unitId, $today);
 
             $items = [];
@@ -483,7 +487,7 @@ class UtilityBillingService
                 return null;
             }
 
-            $meterIds = Meter::query()->where('unitId', $lease->unitId)->whereNotNull('currentReading')->pluck('id')->all();
+            $meterIds = Meter::query()->where('prepaid', false)->where('unitId', $lease->unitId)->whereNotNull('currentReading')->pluck('id')->all();
 
             return $meterIds ? $this->billUnit($lease->unitId, $meterIds, $actor, $today, strict: false, holder: $lease)['invoice'] : null;
         } catch (Throwable $e) {

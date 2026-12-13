@@ -247,6 +247,26 @@ Recurring charges an estate or building raises on its units (service charge, sec
   `force` is set, and units with nothing overdue, or on a property the sender is not on, are skipped and reported (the last two look the same, so nothing leaks). No email is sent.
 - **Reminders** about a levy invoice say what they are about ("Service charge overdue", "Your service charge is due soon"), in the app and by email, instead of calling everything rent.
 
+### Prepaid meters (credit)
+
+Every new meter is **prepaid**: it holds a credit balance in whole naira, and its readings take the use off it at the meter's rate, so a tenant can see what is left. (Meters that existed
+before stay postpaid, billed by invoice, until switched over; the postpaid billing code is unchanged and now ignores prepaid meters.)
+
+- **The ledger:** every movement is a row in `meter_credits` (`opening`, `topup`, `usage`, `adjustment`, `refund` later), written in the same transaction and under the meter's row lock as the
+  balance it changes, so the balance is always the sum of its rows and two writers cannot lose one another. The balance can go **below zero** (used past its credit); the next top-up pays that
+  off first. The database refuses a second credit for the same online payment (the unique index is ready for online top-up).
+- **A reading charges the use:** `POST /meters/{id}/readings` takes the units since the meter was last *charged* (`billedReading`) at the current rate. A first reading only sets the starting
+  point; a reading below it (replaced or misread meter) charges nothing and leaves the starting point; use worth under ₦1 waits until it adds up. A prepaid meter with no rate cannot be read,
+  because the use could not be charged. Closing readings at move-out go through the same path.
+- **What is left:** the meter carries `creditBalance`, `remainingUnits` (what the credit buys), `dailyUse` (from the last 30 days of readings), `daysLeft`, `creditState` (`ok`, `low` when it should
+  run out within 3 days at that rate, `out` at zero or below) and `creditAsOf` (the latest reading's date: "remaining" is as of then, and between readings it is an estimate).
+- **Staff** (the people who may edit the meter; module `utilities`): `POST /meters/{id}/credit {amount, method: cash|transfer|other, reference?, note?, date?}` (₦1 to ₦10,000,000; audited; the
+  tenant is told in the app), `POST /meters/{id}/adjust {amount, note}` (either direction, a reason is required), `POST /meters/{id}/prepaid` (switch a postpaid meter over: it needs a rate and
+  nothing read-but-unbilled), and `GET /meters/{id}/credit-history`, which the tenant who holds the unit can also read for their own meter. Credit cannot be changed through the ordinary meter edit.
+- **Switching existing meters:** `php artisan pms:switch-meters-to-prepaid [--bill-first] [--dry-run]` (for every customer). With `--bill-first` the unbilled use is billed first, as the monthly run
+  would; without it, meters with unbilled use or no rate are listed and left postpaid.
+- **Not here yet:** online top-up by the tenant, low-credit alerts, and the settlement of leftover credit (or a shortfall) at move-out.
+
 ### Team membership & invitations
 
 ```
