@@ -29,7 +29,7 @@ class Modules
     public const DEFINITIONS = [
         'utilities' => [
             'label' => 'Utilities & meters',
-            'description' => 'Meters, readings, bill preview, bulk and monthly utility billing, and the final bill at move-out.',
+            'description' => 'Prepaid meters: readings, credit and top-ups, low-credit alerts, and settling a tenant\'s meters at move-out.',
             'requires' => [],
             'resources' => ['meters'],
         ],

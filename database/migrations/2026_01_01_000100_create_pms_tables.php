@@ -144,8 +144,7 @@ return new class extends Migration
 
                 // What needs more than a type: a default, or an index.
                 if ($name === 'meters') {
-                    $t->boolean('prepaid')->default(false);       // a prepaid meter holds credit (meter_credits); one still billed by invoice is postpaid
-                    $t->bigInteger('creditBalance')->default(0);  // naira; negative when the meter has been used past its credit
+                    $t->bigInteger('creditBalance')->default(0);  // every meter is prepaid (see meter_credits): naira; negative when the meter has been used past its credit
                     $t->string('creditAlert')->nullable();        // low | out: what people were last told about the credit, null while it is fine
                     $t->string('creditAlertedOn')->nullable();    // the day they were last told
                 }

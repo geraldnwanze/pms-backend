@@ -4,6 +4,8 @@ namespace Database\Seeders;
 
 use App\Models\Invoice;
 use App\Models\Lease;
+use App\Models\Meter;
+use App\Models\MeterCredit;
 use App\Models\Organization;
 use App\Models\Property;
 use App\Models\PropertyMember;
@@ -172,6 +174,7 @@ class DatabaseSeeder extends Seeder
                     $this->command?->info(sprintf('  %-14s %4d rows', $key, count($rows)));
                 }
 
+                $this->seedMeterCredit();
                 $this->seedMemberships();
                 $this->seedDemoTenants();
                 $this->seedDemoMember();
@@ -288,6 +291,26 @@ class DatabaseSeeder extends Seeder
      * to member@test.com — i.e. exactly what a new sign-up experiences.
      */
     /** The one account that can switch modules on and off. Dev only: it signs in with the demo password like the rest. */
+    /**
+     * Every meter is prepaid, so give each demo meter credit to start with: about a month and a half of its last month's use, as an
+     * opening entry in its ledger. Use is charged from the latest reading on.
+     */
+    private function seedMeterCredit(): void
+    {
+        $today = now()->toDateString();
+
+        foreach (Meter::query()->orderBy('id')->get() as $meter) {
+            $monthly = max(0.0, (float) $meter->currentReading - (float) ($meter->previousReading ?? $meter->currentReading));
+            $credit = (int) round(max($monthly, 50) * (float) $meter->ratePerUnit * 1.5);
+
+            $meter->forceFill(['creditBalance' => $credit, 'billedReading' => $meter->currentReading])->save();
+            MeterCredit::query()->create([
+                'id' => 'mcr_'.Str::lower(Str::random(12)), 'meterId' => $meter->id, 'unitId' => $meter->unitId, 'propertyId' => $meter->propertyId,
+                'kind' => 'opening', 'amount' => $credit, 'balanceAfter' => $credit, 'date' => $today, 'note' => 'Demo credit.', 'createdAt' => now()->toIso8601String(),
+            ]);
+        }
+    }
+
     private function seedSuperAdmin(): void
     {
         User::query()->updateOrCreate(['id' => 'superadmin_1'], [

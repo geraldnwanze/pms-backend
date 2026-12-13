@@ -178,11 +178,11 @@ class LeaseService extends CrudService
     }
 
     /**
-     * End a tenancy. The closing meter readings, if any, are saved first and in the same step as the termination, so the final
-     * utility bill is raised on them: either all of it happens or, if a reading is not acceptable, none of it does.
+     * End a tenancy. The closing meter readings, if any, are saved first and in the same step as the termination, so what they use
+     * comes off the meters' credit: either all of it happens or, if a reading is not acceptable, none of it does.
      *
      * @param  array<int,array{meterId:string,value:int|float|string}>  $closingReadings  the readings taken at move-out
-     * @return array{0:Lease,1:?Invoice,2:?Invoice} the ended lease, the final utility bill if one was raised, and the invoice for prepaid meters used past their credit if there was one
+     * @return array{0:Lease,1:?Invoice} the ended lease, and the invoice for meters used past their credit if there was one
      */
     public function endTenancy(User $user, string $id, array $closingReadings = []): array
     {
@@ -224,15 +224,10 @@ class LeaseService extends CrudService
             'link' => "/properties/{$lease->propertyId}",
         ]);
 
-        // The tenant is leaving: bill them for the use still unbilled on the unit's meters (now including the closing readings),
-        // so it is on their account before the deposit is settled. Never fails the termination; nothing is billed if someone
-        // else now holds the unit.
-        $invoice = app(UtilityBillingService::class)->billFinal($user, $lease->refresh());
-
-        // A prepaid meter used past its credit is the leaver's debt too: invoiced and the meter brought back to nothing for whoever comes next.
+        // A meter used past its credit is the leaver's debt:  invoiced and the meter brought back to nothing for whoever comes next.
         $shortfall = app(MeterCreditService::class)->settleOnMoveOut($user, $lease->refresh());
 
-        return [$lease->refresh(), $invoice, $shortfall];
+        return [$lease->refresh(), $shortfall];
     }
 
     /**

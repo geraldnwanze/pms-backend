@@ -31,7 +31,7 @@ class CreditAlertService
     {
         $today = ($today ?? Carbon::today())->copy()->startOfDay();
         $meter = Meter::query()->find($meter instanceof Meter ? $meter->id : $meter);
-        if (! $meter || ! $meter->prepaid || ! app(Modules::class)->enabled('utilities')) {
+        if (! $meter || ! app(Modules::class)->enabled('utilities')) {
             return;
         }
 
@@ -73,7 +73,7 @@ class CreditAlertService
         $today = ($today ?? Carbon::today())->copy()->startOfDay();
         $out = ['checked' => 0, 'reminded' => 0];
 
-        foreach (Meter::query()->where('prepaid', true)->whereNotNull('creditAlert')->orderBy('id')->get() as $meter) {
+        foreach (Meter::query()->whereNotNull('creditAlert')->orderBy('id')->get() as $meter) {
             $out['checked']++;
             $this->check($meter, $today);
             $meter->refresh();

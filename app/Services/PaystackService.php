@@ -208,7 +208,7 @@ class PaystackService
             'A top-up must be between ₦'.number_format(MeterCreditService::MIN_ONLINE_TOPUP).' and ₦'.number_format(MeterCreditService::MAX_TOPUP).'.');
 
         $meter = Meter::query()->find($meterId);
-        abort_unless($meter && $meter->prepaid && $meter->unitId, 404, 'There is no prepaid meter to top up.');
+        abort_unless($meter && $meter->unitId, 404, 'There is no meter to top up.');
 
         $today = now()->toDateString();
         $lease = Lease::query()->where('unitId', $meter->unitId)->whereIn('status', LeaseService::CURRENT)

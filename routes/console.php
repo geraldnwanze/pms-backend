@@ -16,7 +16,6 @@ Artisan::command('inspire', function () {
 // Invoices are issued first, then statuses refreshed, then the reminder sweeps run on up-to-date records.
 // Subscriptions: before the working day starts, so a failure is known (and the customer told) in the morning.
 Schedule::command('pms:bill-subscriptions')->dailyAt('05:30')->withoutOverlapping();
-Schedule::command('pms:bill-utilities')->monthlyOn(1, '06:15')->withoutOverlapping();
 Schedule::command('pms:generate-invoices')->dailyAt('06:00')->withoutOverlapping();
 Schedule::command('pms:generate-levies')->dailyAt('06:10')->withoutOverlapping();
 Schedule::command('pms:refresh-statuses')->dailyAt('06:30')->withoutOverlapping();

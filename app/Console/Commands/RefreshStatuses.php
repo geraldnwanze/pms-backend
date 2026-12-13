@@ -27,7 +27,7 @@ class RefreshStatuses extends Command
         $this->info(($dry ? '[dry run] ' : '')
             ."Invoices: {$r['overdue']} overdue, {$r['reopened']} back to unpaid. "
             ."Leases: {$r['expired']} expired, {$r['expiring']} expiring, {$r['reactivated']} back to active."
-            .($r['finalBills'] ? " {$r['finalBills']} final utility bill".($r['finalBills'] === 1 ? '' : 's').' raised.' : ''));
+            .($r['finalBills'] ? " {$r['finalBills']} bill".($r['finalBills'] === 1 ? '' : 's').' raised for meters used past their credit.' : ''));
 
         return self::SUCCESS;
     }
