@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\EntityResource;
 use App\Models\Payment;
 use App\Services\AutoDebitService;
+use App\Services\MeterCreditService;
 use App\Services\PaymentService;
 use App\Services\PaystackService;
 use App\Support\Tenancy;
@@ -16,6 +17,7 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 /** Custom actions for payments; REST CRUD is served by EntityController. */
 class PaymentController extends Controller
@@ -38,6 +40,33 @@ class PaymentController extends Controller
         ]);
 
         $result = $this->paystack->initialize($request->user(), $data['invoiceId'], $data['amount'] ?? null, (bool) ($data['saveCard'] ?? false));
+
+        return $this->ok([
+            'authorizationUrl' => $result['authorizationUrl'],
+            'reference' => $result['reference'],
+            'payment' => new EntityResource($result['payment']),
+        ], 'Checkout ready.');
+    }
+
+    /** Start a Paystack redirect checkout that tops up a prepaid meter (the tenant who holds its unit). */
+    public function paystackTopUp(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'meterId' => ['required', 'string'],
+            'amount' => ['required', 'integer', 'min:'.MeterCreditService::MIN_ONLINE_TOPUP, 'max:'.MeterCreditService::MAX_TOPUP],
+        ]);
+
+        try {
+            $result = $this->paystack->initializeTopUp($request->user(), $data['meterId'], (int) $data['amount']);
+        } catch (\RuntimeException $e) {
+            // A refusal of ours (not yours to top up, no such meter, gateway not connected) keeps its own status and words.
+            if ($e instanceof HttpExceptionInterface) {
+                throw $e;
+            }
+
+            // Paystack refused or could not be reached; the payment is recorded as failed. The tenant gets a plain reason, not the gateway's.
+            abort(502, 'We could not start the payment. Please try again in a moment.');
+        }
 
         return $this->ok([
             'authorizationUrl' => $result['authorizationUrl'],
