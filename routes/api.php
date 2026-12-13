@@ -166,13 +166,8 @@ Route::prefix('v1')->group(function () {
         Route::post('/invoices/{id}/waive-late-fee', [WorkflowController::class, 'waiveLateFee']);
         Route::post('/expenses/{id}/status', [WorkflowController::class, 'setExpenseStatus'])->middleware('module:expenses');
         Route::post('/meters/{id}/readings', [WorkflowController::class, 'addMeterReading'])->middleware('module:utilities');
-        Route::post('/meters/bill-all', [WorkflowController::class, 'billAllMeters'])->middleware('module:utilities');
-        Route::get('/meters/bill-runs', [WorkflowController::class, 'billRuns'])->middleware('module:utilities');
-        Route::post('/meters/{id}/bill-preview', [WorkflowController::class, 'previewMeterBill'])->middleware('module:utilities');
-        Route::post('/meters/{id}/bill', [WorkflowController::class, 'billMeter'])->middleware('module:utilities');
         Route::post('/meters/{id}/credit', [WorkflowController::class, 'topUpMeter'])->middleware(['module:utilities', 'throttle:60,1']);
         Route::post('/meters/{id}/adjust', [WorkflowController::class, 'adjustMeterCredit'])->middleware(['module:utilities', 'throttle:30,1']);
-        Route::post('/meters/{id}/prepaid', [WorkflowController::class, 'makeMeterPrepaid'])->middleware(['module:utilities', 'throttle:30,1']);
         Route::post('/meters/{id}/refund', [WorkflowController::class, 'refundMeterCredit'])->middleware(['module:utilities', 'throttle:30,1']);
         Route::get('/leases/{id}/meter-settlement', [WorkflowController::class, 'leaseMeterSettlement'])->middleware('module:utilities');
         Route::get('/meters/{id}/credit-history', [WorkflowController::class, 'meterCreditHistory'])->middleware('module:utilities');

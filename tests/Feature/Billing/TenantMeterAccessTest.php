@@ -39,14 +39,14 @@ class TenantMeterAccessTest extends PmsTestCase
         $this->assertSame(['m_elec', 'm_water'], $ids);
     }
 
-    public function test_the_reading_history_and_what_is_unbilled_come_with_it(): void
+    public function test_the_reading_history_and_what_is_left_on_the_credit_come_with_it(): void
     {
         $water = collect($this->as($this->w->tenantUser)->getJson('/api/v1/meters')->json('data'))->firstWhere('id', 'm_water');
 
         $this->assertSame('water', $water['type']);
         $this->assertSame('m³', $water['unitOfMeasure']);
-        $this->assertEquals(14, $water['unbilledUnits']);              // 200 → 214, never billed
-        $this->assertEquals(4_900, $water['unbilledAmount']);          // 14 m³ × ₦350
+        $this->assertArrayHasKey('creditBalance', $water);
+        $this->assertArrayNotHasKey('unbilledUnits', $water);
         $this->assertCount(2, $water['history']);
     }
 
@@ -64,7 +64,7 @@ class TenantMeterAccessTest extends PmsTestCase
         $this->assertSame(['m_elec', 'm_water'], $ids);
     }
 
-    public function test_a_tenant_still_cannot_change_log_readings_for_or_bill_a_meter(): void
+    public function test_a_tenant_still_cannot_change_log_readings_for_or_credit_a_meter(): void
     {
         $t = $this->as($this->w->tenantUser);
 
@@ -72,7 +72,7 @@ class TenantMeterAccessTest extends PmsTestCase
         $t->patchJson('/api/v1/meters/m_water', ['ratePerUnit' => 1])->assertForbidden();
         $t->deleteJson('/api/v1/meters/m_water')->assertForbidden();
         $t->postJson('/api/v1/meters/m_water/readings', ['value' => 300, 'date' => '2026-11-18'])->assertForbidden();
-        $t->postJson('/api/v1/meters/m_water/bill')->assertForbidden();
+        $t->postJson('/api/v1/meters/m_water/credit', ['amount' => 1_000, 'method' => 'cash'])->assertForbidden();
 
         $this->assertEquals(350, Meter::query()->find('m_water')->ratePerUnit);
         $this->assertEquals(214, Meter::query()->find('m_water')->currentReading);

@@ -36,7 +36,7 @@ class OnlineTopUpTest extends PmsTestCase
     {
         return Meter::query()->create($over + [
             'id' => 'mtr_p', 'propertyId' => 'prop_a', 'unitId' => 'unit_a', 'type' => 'electricity', 'meterNumber' => 'E-100', 'unitOfMeasure' => 'kWh',
-            'currentReading' => 100, 'billedReading' => 100, 'ratePerUnit' => 60, 'history' => [['date' => '2026-11-01', 'value' => 100]], 'prepaid' => true, 'creditBalance' => 0,
+            'currentReading' => 100, 'billedReading' => 100, 'ratePerUnit' => 60, 'history' => [['date' => '2026-11-01', 'value' => 100]], 'creditBalance' => 0,
         ]);
     }
 
@@ -142,14 +142,11 @@ class OnlineTopUpTest extends PmsTestCase
         $this->start()->assertStatus(403);
     }
 
-    public function test_there_must_be_a_prepaid_meter_with_a_rate(): void
+    public function test_there_must_be_a_meter_with_a_rate(): void
     {
         $this->start(1_000, 'nope')->assertStatus(404);
 
-        Meter::query()->whereKey('mtr_p')->update(['prepaid' => false]);
-        $this->start()->assertStatus(404);
-
-        Meter::query()->whereKey('mtr_p')->update(['prepaid' => true, 'ratePerUnit' => 0]);
+        Meter::query()->whereKey('mtr_p')->update(['ratePerUnit' => 0]);
         $this->start()->assertStatus(422);
         $this->assertSame(0, Payment::query()->count());
     }
@@ -446,7 +443,7 @@ class OnlineTopUpTest extends PmsTestCase
     {
         $p = $this->checkout(6_000);
         $this->paid($p, 6_000);
-        $other = Meter::query()->create(['id' => 'mtr_o', 'propertyId' => 'prop_a', 'unitId' => 'unit_a', 'type' => 'water', 'meterNumber' => 'W-1', 'unitOfMeasure' => 'm3', 'currentReading' => 1, 'billedReading' => 1, 'ratePerUnit' => 10, 'history' => [], 'prepaid' => true, 'creditBalance' => 0]);
+        $other = Meter::query()->create(['id' => 'mtr_o', 'propertyId' => 'prop_a', 'unitId' => 'unit_a', 'type' => 'water', 'meterNumber' => 'W-1', 'unitOfMeasure' => 'm3', 'currentReading' => 1, 'billedReading' => 1, 'ratePerUnit' => 10, 'history' => [], 'creditBalance' => 0]);
 
         $this->verify($p)->assertOk();
 

@@ -9,13 +9,10 @@ use App\Models\MeterCredit;
 use App\Models\Notification;
 use App\Models\Tenant;
 use App\Services\MeterCreditService;
-use App\Services\UtilityBillingService;
-use App\Support\Modules;
-use App\Support\Tenancy;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\PmsTestCase;
-use Tests\Support\World;
 
 /** Prepaid meters: a credit balance that top-ups add to and readings take from, and what a tenant can see of it. Today is 20 Nov 2026. */
 class PrepaidCreditTest extends PmsTestCase
@@ -33,7 +30,7 @@ class PrepaidCreditTest extends PmsTestCase
         return Meter::query()->create($over + [
             'id' => 'mtr_p', 'propertyId' => 'prop_a', 'unitId' => 'unit_a', 'type' => 'electricity', 'meterNumber' => 'E-100',
             'unitOfMeasure' => 'kWh', 'previousReading' => null, 'currentReading' => 100, 'billedReading' => 100, 'ratePerUnit' => 60,
-            'history' => [['date' => '2026-11-01', 'value' => 100]], 'prepaid' => true, 'creditBalance' => 0,
+            'history' => [['date' => '2026-11-01', 'value' => 100]], 'creditBalance' => 0,
         ]);
     }
 
@@ -54,14 +51,13 @@ class PrepaidCreditTest extends PmsTestCase
 
     // ---- New meters ----------------------------------------------------------------------------------------------------
 
-    public function test_a_new_meter_is_prepaid_with_no_credit_whatever_the_client_sends(): void
+    public function test_a_new_meter_starts_with_no_credit_whatever_the_client_sends(): void
     {
         $r = $this->as($this->w->managerA)->postJson('/api/v1/meters', [
             'propertyId' => 'prop_a', 'unitId' => 'unit_a', 'type' => 'electricity', 'meterNumber' => 'NEW-1', 'unitOfMeasure' => 'kWh',
-            'currentReading' => 500, 'ratePerUnit' => 55, 'prepaid' => false, 'creditBalance' => 999_999,
+            'currentReading' => 500, 'ratePerUnit' => 55, 'creditBalance' => 999_999,
         ])->assertCreated()->json('data');
 
-        $this->assertTrue($r['prepaid']);
         $this->assertSame(0, $r['creditBalance']);
         $this->assertSame(500.0, (float) Meter::query()->find($r['id'])->billedReading, 'the reading it arrives with is its starting point');
         $this->assertSame(0, MeterCredit::query()->count());
@@ -71,12 +67,24 @@ class PrepaidCreditTest extends PmsTestCase
     {
         $this->meter();
 
-        $this->as($this->w->managerA)->putJson('/api/v1/meters/mtr_p', ['creditBalance' => 1_000_000, 'prepaid' => false, 'ratePerUnit' => 70])->assertOk();
+        $this->as($this->w->managerA)->putJson('/api/v1/meters/mtr_p', ['creditBalance' => 1_000_000, 'ratePerUnit' => 70])->assertOk();
 
         $m = Meter::query()->find('mtr_p');
         $this->assertSame(0, (int) $m->creditBalance);
-        $this->assertTrue($m->prepaid);
         $this->assertSame(70.0, $m->ratePerUnit, 'the rate may be changed; the money may not');
+    }
+
+    public function test_invoice_billing_of_meters_is_gone(): void
+    {
+        $this->meter();
+
+        foreach ([['post', 'meters/bill-all'], ['get', 'meters/bill-runs'], ['post', 'meters/mtr_p/bill-preview'], ['post', 'meters/mtr_p/bill'], ['post', 'meters/mtr_p/prepaid']] as [$verb, $uri]) {
+            $this->assertContains($this->as($this->w->managerA)->{$verb.'Json'}('/api/v1/'.$uri)->getStatusCode(), [404, 405], "{$verb} {$uri}");
+        }
+
+        $commands = array_keys(Artisan::all());
+        $this->assertNotContains('pms:bill-utilities', $commands);
+        $this->assertNotContains('pms:switch-meters-to-prepaid', $commands);
     }
 
     // ---- Readings use the credit ---------------------------------------------------------------------------------------
@@ -216,15 +224,6 @@ class PrepaidCreditTest extends PmsTestCase
         $this->topUp(10_000_000)->assertCreated();
     }
 
-    public function test_a_postpaid_meter_has_no_credit_to_top_up(): void
-    {
-        $this->meter(['prepaid' => false]);
-
-        $this->topUp(1_000)->assertStatus(422);
-        $this->as($this->w->managerA)->postJson('/api/v1/meters/mtr_p/adjust', ['amount' => 5, 'note' => 'x'])->assertStatus(422);
-        $this->assertSame(0, MeterCredit::query()->count());
-    }
-
     public function test_only_staff_of_the_property_can_change_credit(): void
     {
         $this->meter();
@@ -316,18 +315,13 @@ class PrepaidCreditTest extends PmsTestCase
         $this->assertSame('out', $state(-50));
     }
 
-    public function test_days_left_cannot_be_told_without_two_readings_and_a_postpaid_meter_has_no_credit_figures(): void
+    public function test_days_left_cannot_be_told_without_two_readings(): void
     {
         $one = Meter::query()->find($this->meter(['id' => 'mtr_one', 'creditBalance' => 6_000])->id);
         $this->assertSame(100.0, $one->remainingUnits);
         $this->assertNull($one->dailyUse);
         $this->assertNull($one->daysLeft);
         $this->assertSame('ok', $one->creditState, 'not enough readings to say it is low');
-
-        $post = Meter::query()->find($this->meter(['id' => 'mtr_post', 'prepaid' => false, 'creditBalance' => 0])->id);
-        foreach (['remainingUnits', 'dailyUse', 'daysLeft', 'creditState', 'creditAsOf'] as $field) {
-            $this->assertNull($post->{$field}, "{$field} is for prepaid meters only");
-        }
     }
 
     public function test_recent_use_is_measured_over_the_last_thirty_days_only(): void
@@ -379,116 +373,6 @@ class PrepaidCreditTest extends PmsTestCase
         $this->as($this->w->managerA)->getJson('/api/v1/meters/mtr_p/credit-history?limit=500')->assertStatus(422);
     }
 
-    // ---- Switching a postpaid meter over -------------------------------------------------------------------------------
-
-    public function test_a_meter_with_nothing_left_to_bill_can_be_switched_and_starts_with_no_credit(): void
-    {
-        $this->meter(['prepaid' => false, 'billedReading' => 250, 'currentReading' => 250, 'creditBalance' => 0]);
-
-        $r = $this->as($this->w->managerA)->postJson('/api/v1/meters/mtr_p/prepaid')->assertOk()->json('data');
-
-        $this->assertTrue($r['prepaid']);
-        $this->assertSame(0, $r['creditBalance']);
-        $this->assertSame(250.0, Meter::query()->find('mtr_p')->billedReading);
-        $this->assertSame(['opening'], MeterCredit::query()->pluck('kind')->all());
-        $this->as($this->w->managerA)->postJson('/api/v1/meters/mtr_p/prepaid')->assertStatus(422);       // already prepaid
-    }
-
-    public function test_a_meter_with_use_not_yet_billed_must_be_billed_first(): void
-    {
-        $this->meter(['prepaid' => false, 'billedReading' => 100, 'currentReading' => 250]);
-
-        $this->as($this->w->managerA)->postJson('/api/v1/meters/mtr_p/prepaid')->assertStatus(422);
-
-        $this->assertFalse(Meter::query()->find('mtr_p')->prepaid);
-        $this->assertSame(0, MeterCredit::query()->count());
-    }
-
-    public function test_a_meter_with_no_rate_cannot_be_switched(): void
-    {
-        $this->meter(['prepaid' => false, 'billedReading' => 100, 'currentReading' => 100, 'ratePerUnit' => null]);
-
-        $this->as($this->w->managerA)->postJson('/api/v1/meters/mtr_p/prepaid')->assertStatus(422);
-    }
-
-    public function test_only_staff_of_the_property_can_switch_a_meter(): void
-    {
-        $this->meter(['prepaid' => false, 'billedReading' => 100, 'currentReading' => 100]);
-
-        $this->as($this->w->tenantUser)->postJson('/api/v1/meters/mtr_p/prepaid')->assertStatus(403);
-        $this->as($this->w->stranger)->postJson('/api/v1/meters/mtr_p/prepaid')->assertStatus(403);
-        $this->assertFalse(Meter::query()->find('mtr_p')->prepaid);
-    }
-
-    public function test_the_command_switches_clean_meters_and_leaves_the_rest_with_the_reason(): void
-    {
-        $this->meter(['id' => 'm_clean', 'prepaid' => false, 'billedReading' => 100, 'currentReading' => 100, 'meterNumber' => 'CLEAN']);
-        $this->meter(['id' => 'm_owing', 'prepaid' => false, 'billedReading' => 100, 'currentReading' => 150, 'meterNumber' => 'OWING']);
-        $this->meter(['id' => 'm_norate', 'prepaid' => false, 'billedReading' => 100, 'currentReading' => 100, 'ratePerUnit' => 0, 'meterNumber' => 'NORATE']);
-
-        $this->artisan('pms:switch-meters-to-prepaid')
-            ->expectsOutputToContain('left postpaid: meter OWING')
-            ->expectsOutputToContain('left postpaid: meter NORATE')
-            ->expectsOutputToContain('Meters: 1 switched, 2 left postpaid.')
-            ->assertSuccessful();
-
-        $this->assertTrue(Meter::query()->find('m_clean')->prepaid);
-        $this->assertFalse(Meter::query()->find('m_owing')->prepaid);
-        $this->assertFalse(Meter::query()->find('m_norate')->prepaid);
-    }
-
-    public function test_with_bill_first_the_unbilled_use_is_invoiced_and_then_the_meter_switched(): void
-    {
-        $this->meter(['prepaid' => false, 'billedReading' => 100, 'currentReading' => 150]);
-
-        $this->artisan('pms:switch-meters-to-prepaid', ['--bill-first' => true])->assertSuccessful();
-
-        $invoice = Invoice::query()->sole();
-        $this->assertSame(3_000, $invoice->total);                         // 50 units × ₦60
-        $this->assertSame('ten_ada', $invoice->tenantId);
-        $meter = Meter::query()->find('mtr_p');
-        $this->assertTrue($meter->prepaid);
-        $this->assertSame(150.0, $meter->billedReading);
-        $this->assertSame(0, (int) $meter->creditBalance);
-    }
-
-    public function test_a_dry_run_changes_nothing(): void
-    {
-        $this->meter(['prepaid' => false, 'billedReading' => 100, 'currentReading' => 150]);
-
-        $this->artisan('pms:switch-meters-to-prepaid', ['--bill-first' => true, '--dry-run' => true])->expectsOutputToContain('[dry run]')->assertSuccessful();
-
-        $this->assertSame(0, Invoice::query()->count());
-        $this->assertFalse(Meter::query()->find('mtr_p')->prepaid);
-    }
-
-    public function test_the_command_does_nothing_while_utilities_are_switched_off(): void
-    {
-        $this->meter(['prepaid' => false, 'billedReading' => 100, 'currentReading' => 100]);
-        app(Modules::class)->set('utilities', false);
-
-        $this->artisan('pms:switch-meters-to-prepaid')->expectsOutputToContain('switched off')->assertSuccessful();
-
-        $this->assertFalse(Meter::query()->find('mtr_p')->prepaid);
-    }
-
-    public function test_the_command_works_in_each_organization_in_its_own_books(): void
-    {
-        $this->meter(['prepaid' => false, 'billedReading' => 100, 'currentReading' => 100]);
-        $other = World::organization('org_b', 'Other Estates');
-        app(Tenancy::class)->run($other, fn () => Meter::query()->create([
-            'id' => 'mtr_o', 'propertyId' => 'prop_o', 'unitId' => 'unit_o', 'type' => 'water', 'meterNumber' => 'W-O', 'unitOfMeasure' => 'm3',
-            'currentReading' => 5, 'billedReading' => 5, 'ratePerUnit' => 10, 'history' => [], 'prepaid' => false,
-        ]));
-
-        $this->artisan('pms:switch-meters-to-prepaid')->assertSuccessful();
-
-        $rows = app(Tenancy::class)->withoutScope(fn () => Meter::query()->orderBy('id')->get());
-        $this->assertTrue($rows->every(fn ($m) => $m->prepaid), 'both customers\' meters were switched');
-        $this->assertSame(['org_b', 'org_test'], $rows->map(fn ($m) => $m->getRawOriginal('organizationId'))->sort()->values()->all());
-        $this->assertSame(1, MeterCredit::query()->count(), 'this customer sees only its own ledger row');
-    }
-
     // ---- The service itself refuses what it must, whoever calls it -----------------------------------------------------
 
     public function test_the_service_enforces_its_own_amount_method_and_reason_rules(): void
@@ -518,60 +402,6 @@ class PrepaidCreditTest extends PmsTestCase
 
         $service->topUp($admin, 'mtr_p', 10_000_000, 'cash');
         $this->assertSame(10_000_000, $this->balance());
-    }
-
-    public function test_the_service_will_not_credit_a_postpaid_meter_even_when_asked_directly(): void
-    {
-        $this->meter(['prepaid' => false]);
-        $service = app(MeterCreditService::class);
-
-        foreach ([fn () => $service->topUp($this->w->admin, 'mtr_p', 100, 'cash'), fn () => $service->adjust($this->w->admin, 'mtr_p', 100, 'x')] as $call) {
-            try {
-                $call();
-                $this->fail('expected a refusal');
-            } catch (HttpException $e) {
-                $this->assertSame(422, $e->getStatusCode());
-            }
-        }
-        $this->assertSame(0, $this->balance());
-    }
-
-    public function test_a_postpaid_meter_is_never_billed_by_any_path_that_would_have_billed_a_prepaid_one_by_mistake(): void
-    {
-        // Each of these paths is guarded twice over; this checks the result from the outside, with real unbilled use on both kinds.
-        $this->meter(['id' => 'mtr_pre', 'meterNumber' => 'PRE', 'billedReading' => 100, 'currentReading' => 250]);
-        $this->meter(['id' => 'mtr_post', 'meterNumber' => 'POST', 'prepaid' => false, 'billedReading' => 100, 'currentReading' => 250, 'creditBalance' => 0]);
-
-        app(UtilityBillingService::class)->run();
-        $this->as($this->w->managerA)->postJson('/api/v1/meters/bill-all')->assertOk();
-
-        $lines = Invoice::query()->get()->flatMap(fn ($i) => $i->lineItems)->pluck('meterId')->all();
-        $this->assertSame(['mtr_post'], array_values(array_unique($lines)));
-    }
-
-    // ---- Postpaid billing leaves prepaid meters alone ------------------------------------------------------------------
-
-    public function test_invoice_billing_never_bills_a_prepaid_meter_even_with_use_unbilled(): void
-    {
-        $this->meter(['billedReading' => 100, 'currentReading' => 250, 'creditBalance' => 500]);       // a marker left behind
-
-        $this->assertSame(0, app(UtilityBillingService::class)->run()['invoices']);
-        $this->as($this->w->managerA)->postJson('/api/v1/meters/mtr_p/bill')->assertStatus(422);
-        $this->as($this->w->managerA)->postJson('/api/v1/meters/bill-all')->assertOk();
-        $this->as($this->w->managerA)->postJson('/api/v1/meters/mtr_p/bill-preview', [])->assertOk()->assertJsonPath('data.ok', false);
-
-        $this->assertSame(0, Invoice::query()->count());
-        $this->assertSame(500, $this->balance());
-    }
-
-    public function test_a_prepaid_and_a_postpaid_meter_on_one_unit_are_billed_separately(): void
-    {
-        $this->meter(['billedReading' => 100, 'currentReading' => 250]);
-        $this->meter(['id' => 'mtr_w', 'type' => 'water', 'meterNumber' => 'W-1', 'unitOfMeasure' => 'm3', 'prepaid' => false, 'billedReading' => 10, 'currentReading' => 20, 'ratePerUnit' => 100, 'history' => []]);
-
-        $this->assertSame(1, app(UtilityBillingService::class)->run()['invoices']);
-
-        $this->assertSame(1_000, Invoice::query()->sole()->total, 'only the water meter, 10 units × ₦100');
     }
 
     public function test_the_last_reading_at_move_out_comes_off_the_credit_and_no_final_invoice_is_raised_for_it(): void

@@ -14,7 +14,6 @@ use App\Services\MeterCreditService;
 use App\Services\MeterService;
 use App\Services\NotificationCrudService;
 use App\Services\TaskService;
-use App\Services\UtilityBillingService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -51,14 +50,13 @@ class WorkflowController extends Controller
             'closingReadings.*.value' => ['required', 'numeric', 'min:0'],
         ]);
 
-        [$lease, $invoice, $shortfall] = $this->leases->endTenancy($request->user(), $id, $data['closingReadings'] ?? []);
+        [$lease, $shortfall] = $this->leases->endTenancy($request->user(), $id, $data['closingReadings'] ?? []);
 
         return $this->ok(
             new EntityResource($lease),
             'Lease terminated.',
             [
-                'finalBill' => $invoice ? ['id' => $invoice->id, 'code' => $invoice->code, 'total' => $invoice->total] : null,
-                // Prepaid meters: use past the credit has been invoiced; credit still on the meters is the tenant's to be given back.
+                // Use past the credit has been invoiced; credit still on the meters is the tenant's to be given back.
                 'creditShortfall' => $shortfall ? ['id' => $shortfall->id, 'code' => $shortfall->code, 'total' => $shortfall->total] : null,
                 'meterCredit' => app(MeterCreditService::class)->settlementOf($lease),
             ],
@@ -118,12 +116,6 @@ class WorkflowController extends Controller
         return $this->created(new EntityResource(app(MeterCreditService::class)->adjust($request->user(), $id, (int) $data['amount'], $data['note'])), 'Credit adjusted.');
     }
 
-    /** POST /meters/{id}/prepaid: switch a postpaid meter to prepaid (its unbilled use must be billed first). */
-    public function makeMeterPrepaid(Request $request, string $id): JsonResponse
-    {
-        return $this->ok(new EntityResource(app(MeterCreditService::class)->switchToPrepaid($request->user(), $id)), 'Meter is now prepaid.');
-    }
-
     /** GET /meters/{id}/credit-history: what has gone in and come off a prepaid meter's credit, newest first. */
     public function meterCreditHistory(Request $request, string $id): JsonResponse
     {
@@ -180,41 +172,6 @@ class WorkflowController extends Controller
         ]);
 
         return $this->ok(app(DepositService::class)->settle($request->user(), $id, $data['deductions'] ?? [], (bool) ($data['applyToArrears'] ?? false)), 'Deposit settled.');
-    }
-
-    public function billMeter(Request $request, string $id): JsonResponse
-    {
-        return $this->created(new EntityResource(app(UtilityBillingService::class)->billMeter($request->user(), $id)), 'Utility bill issued.');
-    }
-
-    /** What billing this meter would raise, or why it cannot be billed; `reading` asks it as if the meter had just been read at that value. */
-    public function previewMeterBill(Request $request, string $id): JsonResponse
-    {
-        $data = $request->validate(['reading' => ['sometimes', 'nullable', 'numeric', 'min:0']]);
-
-        return $this->ok(app(UtilityBillingService::class)->previewMeter($request->user(), $id, isset($data['reading']) ? (float) $data['reading'] : null));
-    }
-
-    /** Bill every meter that is ready, or (`dryRun`) report what that would raise. */
-    public function billAllMeters(Request $request): JsonResponse
-    {
-        $data = $request->validate([
-            'propertyIds' => ['sometimes', 'array'],
-            'propertyIds.*' => ['string'],
-            'dryRun' => ['sometimes', 'boolean'],
-        ]);
-
-        $result = app(UtilityBillingService::class)->billAll($request->user(), $data['propertyIds'] ?? null, (bool) ($data['dryRun'] ?? false));
-
-        return $this->ok($result, $result['dryRun'] ? 'Here is what would be billed.' : 'Utility bills issued.');
-    }
-
-    /** The latest "bill all ready meters" runs on the caller's properties. */
-    public function billRuns(Request $request): JsonResponse
-    {
-        $data = $request->validate(['limit' => ['sometimes', 'integer', 'min:1', 'max:50']]);
-
-        return $this->ok(app(UtilityBillingService::class)->recentRuns($request->user(), (int) ($data['limit'] ?? 10)));
     }
 
     public function toggleTask(Request $request, string $id): JsonResponse

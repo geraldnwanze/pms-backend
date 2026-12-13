@@ -27,7 +27,7 @@ class CreditAlertsTest extends PmsTestCase
     {
         return Meter::query()->create($over + [
             'id' => 'mtr_p', 'propertyId' => 'prop_a', 'unitId' => 'unit_a', 'type' => 'electricity', 'meterNumber' => 'E-100', 'unitOfMeasure' => 'kWh',
-            'currentReading' => 400, 'billedReading' => 400, 'ratePerUnit' => 60, 'prepaid' => true, 'creditBalance' => $balance,
+            'currentReading' => 400, 'billedReading' => 400, 'ratePerUnit' => 60, 'creditBalance' => $balance,
             'history' => [['date' => '2026-11-10', 'value' => 100], ['date' => '2026-11-20', 'value' => 400]],
         ]);
     }
@@ -188,16 +188,6 @@ class CreditAlertsTest extends PmsTestCase
         $this->read(520, 'mtr_c')->assertCreated();                 // out
         $this->assertSame('COMMON (common area) has no credit left and is overdrawn by ₦1,200.', $this->managersTold()->sole()->body);      // ₦6,000 less 110 units at ₦60
         $this->assertCount(0, $this->tenantTold(), 'there is no tenant to tell');
-    }
-
-    public function test_a_postpaid_meter_never_alerts(): void
-    {
-        $this->meter(0, ['prepaid' => false, 'billedReading' => 100]);
-
-        $this->read(410)->assertCreated();
-
-        $this->assertCount(0, Notification::query()->where('title', 'like', '%credit%')->get());
-        $this->assertNull($this->alerted());
     }
 
     public function test_nothing_is_said_while_utilities_are_switched_off(): void
