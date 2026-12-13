@@ -131,6 +131,7 @@ Route::prefix('v1')->group(function () {
         // --- Workflow actions (declared before the generic resource routes) ---
         Route::post('/payments/submit', [PaymentController::class, 'submit']);
         Route::post('/payments/paystack/initialize', [PaymentController::class, 'paystackInitialize']);
+        Route::post('/payments/paystack/top-up', [PaymentController::class, 'paystackTopUp'])->middleware(['module:utilities', 'throttle:10,1']);
         Route::post('/payments/paystack/verify', [PaymentController::class, 'paystackVerify']);
 
         // Tenant auto-debit: rent charged to a saved card on the due date.

@@ -166,6 +166,11 @@ class PaymentService extends CrudService
             return $payment;
         }
 
+        // Money for a prepaid meter, not for an invoice: it credits the meter.
+        if ($payment->type === MeterCreditService::PAYMENT_TYPE) {
+            return app(MeterCreditService::class)->creditFromPayment($payment, $actor, $note);
+        }
+
         $payment->fill([
             'status' => 'approved',
             'reviewedById' => $actor?->id,
@@ -265,6 +270,7 @@ class PaymentService extends CrudService
         $payment = $this->locate($user, $id);
         $this->authorize($user, 'refund', $payment);
         $this->requireStatus($payment, 'approved');
+        abort_if($payment->type === MeterCreditService::PAYMENT_TYPE, 422, 'A meter top-up cannot be refunded here: take the credit off the meter with an adjustment, and return the money through Paystack.');
 
         $payment->update(['status' => 'refunded']);
 

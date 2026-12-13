@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Lease;
 use App\Models\Meter;
 use App\Models\MeterCredit;
+use App\Models\Payment;
 use App\Models\User;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -21,6 +22,12 @@ class MeterCreditService
 {
     /** The most one top-up may be, so a slipped digit cannot put millions on a meter. */
     public const MAX_TOPUP = 10_000_000;
+
+    /** The least a tenant may pay online in one top-up (a card payment of less is not worth the gateway's fee). */
+    public const MIN_ONLINE_TOPUP = 100;
+
+    /** The payment type of an online top-up: money for a meter, not for an invoice, so it is kept out of rent figures. */
+    public const PAYMENT_TYPE = 'meter-topup';
 
     public const METHODS = ['cash', 'transfer', 'other'];
 
@@ -101,6 +108,51 @@ class MeterCreditService
         $this->audit->record($user ?? 'system', 'edit', 'Meter', $locked->id, "Switched meter {$locked->meterNumber} to prepaid");
 
         return $locked;
+    }
+
+    // ---- What an online payment does -------------------------------------------------------------------------------------
+
+    /**
+     * Credit the meter with a top-up the tenant paid online, once Paystack has confirmed it. Safe to call again for the same payment
+     * (the browser's return and the webhook both do): the payment is re-read under a lock and an approved one is left alone, and the
+     * ledger's unique index on the payment is the backstop. Credits what was actually paid, which settle() has already limited to
+     * what Paystack reports.
+     */
+    public function creditFromPayment(Payment $payment, ?User $actor = null, ?string $note = null): Payment
+    {
+        $credited = DB::transaction(function () use ($payment, $actor, $note) {
+            $locked = Payment::query()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
+            if ($locked->status === 'approved') {
+                return [$locked, null];
+            }
+
+            $meter = $locked->meterId ? Meter::query()->whereKey($locked->meterId)->lockForUpdate()->first() : null;
+            abort_unless($meter && $meter->prepaid, 422, 'This payment is for a meter that can no longer take credit. Nothing was added; contact support with the payment reference.');
+
+            $this->post($meter, 'topup', (int) $locked->amount, [
+                'method' => 'online', 'reference' => $locked->gatewayReference, 'paymentId' => $locked->id,
+                'date' => $locked->paymentDate ?: now()->toDateString(), 'createdById' => $actor?->id,
+            ]);
+
+            $locked->fill([
+                'status' => 'approved', 'reviewedById' => $actor?->id, 'reviewedAt' => now()->toIso8601String(),
+                'verificationNotes' => $note, 'balanceAfter' => (int) $meter->refresh()->creditBalance,
+            ])->save();
+
+            return [$locked, $meter];
+        });
+
+        [$done, $meter] = $credited;
+        if ($meter) {
+            $this->audit->record($actor ?? 'system', 'payment-approve', 'Payment', $done->id, "Online top-up {$done->code} credited ₦".number_format((int) $done->amount)." to meter {$meter->meterNumber}");
+            $this->notifications->push([
+                'kind' => 'payment', 'title' => 'Credit added',
+                'body' => 'Your payment of ₦'.number_format((int) $done->amount)." was added to your {$meter->type} meter. It now holds ₦".number_format((int) $meter->creditBalance).'.',
+                'forUserId' => $done->tenantId, 'link' => '/portal/utilities?meter='.$meter->id,
+            ]);
+        }
+
+        return $done->refresh();
     }
 
     // ---- What a reading does ---------------------------------------------------------------------------------------------
