@@ -119,6 +119,17 @@ class User extends Authenticatable
         return $roles !== [] && $roles === ['tenant'];
     }
 
+    /**
+     * True when this person is only ever a family member of a tenant: they act for the tenant's record but are not the tenant, so
+     * the things that change how the tenant's money is taken (auto-debit, saved cards) and who else has access are not theirs.
+     */
+    public function isHouseholdOnly(): bool
+    {
+        $mine = PropertyMember::query()->where('userId', $this->id)->where('role', 'tenant')->where('status', 'active')->get(['household']);
+
+        return $mine->isNotEmpty() && $mine->every(fn (PropertyMember $m) => $m->household);
+    }
+
     /** Tenant record ids this user represents (active tenant memberships). */
     public function tenantRecordIds(): array
     {

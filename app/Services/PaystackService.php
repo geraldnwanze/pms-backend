@@ -117,6 +117,7 @@ class PaystackService
     public function initialize(User $user, string $invoiceId, ?int $amount = null, bool $saveCard = false): array
     {
         abort_unless($this->configured(), 503, 'Online payments are not configured.');
+        abort_if($saveCard && $user->isHouseholdOnly(), 403, 'Only the tenant can save a card for auto-debit.');
 
         /** @var Invoice $invoice */
         $invoice = Invoice::query()->findOrFail($invoiceId);

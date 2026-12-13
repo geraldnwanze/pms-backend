@@ -92,6 +92,7 @@ class AutoDebitService
      */
     public function startSetup(User $user): array
     {
+        abort_if($user->isHouseholdOnly(), 403, 'Only the tenant can set up auto-debit.');
         abort_unless($this->paystack->configured(), 503, 'Online payments are not configured.');
 
         $tenantId = $this->tenantIdFor($user);
@@ -178,6 +179,7 @@ class AutoDebitService
 
     public function cancel(User $user, string $reason = 'Cancelled by tenant'): bool
     {
+        abort_if($user->isHouseholdOnly(), 403, 'Only the tenant can change auto-debit.');
         $mandate = $this->activeMandate($this->tenantIdFor($user));
         if (! $mandate) {
             return false;

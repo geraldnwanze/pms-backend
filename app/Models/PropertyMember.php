@@ -6,7 +6,7 @@ class PropertyMember extends PmsModel
 {
     protected $table = 'property_members';
 
-    protected $casts = [];
+    protected $casts = ['household' => 'boolean'];
 
     public function property()
     {
