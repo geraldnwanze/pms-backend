@@ -56,18 +56,10 @@ return new class extends Migration
             $t->string('createdAt');
             $t->string('paidAt')->nullable();
         });
-
-        Schema::table('organizations', function (Blueprint $t) {
-            $t->string('paidUntil')->nullable();
-            $t->string('suspendedReason')->nullable();
-        });
     }
 
     public function down(): void
     {
-        Schema::table('organizations', function (Blueprint $t) {
-            $t->dropColumn(['paidUntil', 'suspendedReason']);
-        });
         Schema::dropIfExists('billing_charges');
         Schema::dropIfExists('subscriptions');
     }

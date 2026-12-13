@@ -182,7 +182,7 @@ class LeaseService extends CrudService
      * utility bill is raised on them: either all of it happens or, if a reading is not acceptable, none of it does.
      *
      * @param  array<int,array{meterId:string,value:int|float|string}>  $closingReadings  the readings taken at move-out
-     * @return array{0:Lease,1:?Invoice} the ended lease, and the final utility bill if one was raised
+     * @return array{0:Lease,1:?Invoice,2:?Invoice} the ended lease, the final utility bill if one was raised, and the invoice for prepaid meters used past their credit if there was one
      */
     public function endTenancy(User $user, string $id, array $closingReadings = []): array
     {
@@ -197,7 +197,7 @@ class LeaseService extends CrudService
 
         DB::transaction(function () use ($user, $lease, $readings) {
             foreach ($readings as [$meter, $value]) {
-                app(MeterService::class)->addReading($user, $meter->id, $value, now()->toDateString());
+                app(MeterService::class)->addReading($user, $meter->id, $value, now()->toDateString(), alert: false);
             }
 
             $lease->update(['status' => 'terminated', 'terminatedOn' => now()->toDateString()]);
@@ -229,7 +229,10 @@ class LeaseService extends CrudService
         // else now holds the unit.
         $invoice = app(UtilityBillingService::class)->billFinal($user, $lease->refresh());
 
-        return [$lease->refresh(), $invoice];
+        // A prepaid meter used past its credit is the leaver's debt too: invoiced and the meter brought back to nothing for whoever comes next.
+        $shortfall = app(MeterCreditService::class)->settleOnMoveOut($user, $lease->refresh());
+
+        return [$lease->refresh(), $invoice, $shortfall];
     }
 
     /**

@@ -37,6 +37,7 @@ return new class extends Migration
             'sizeSqm' => 'i', 'bedrooms' => 'i', 'bathrooms' => 'i', 'furnishing' => 's',
             'parkingSpaces' => 'i', 'status' => 's', 'rent' => 'b', 'serviceCharge' => 'b',
             'securityDeposit' => 'b', 'utilityCharge' => 'b', 'otherCharges' => 'b', 'meterIds' => 'j',
+            'levyPayerId' => 's', 'levyExempt' => 'o',                // who is levied for the unit (empty = its lease's tenant); never levied
         ],
         'tenants' => [
             'name' => 's', 'email' => 's', 'phone' => 's', 'identityType' => 's', 'identityNumber' => 's',
@@ -52,6 +53,7 @@ return new class extends Migration
             'code' => 's', 'leaseId' => 's', 'unitId' => 's', 'propertyId' => 's', 'tenantId' => 's',
             'issueDate' => 's', 'dueDate' => 's', 'lineItems' => 'j', 'total' => 'b', 'amountPaid' => 'b',
             'status' => 's', 'cycle' => 's', 'penalty' => 'b', 'discount' => 'b',
+            'kind' => 's', 'chargeId' => 's',                         // null/'rent' = a lease invoice, 'levy' = raised by a levy charge
         ],
         'payments' => [
             'code' => 's', 'invoiceId' => 's', 'leaseId' => 's', 'unitId' => 's', 'propertyId' => 's',
@@ -59,7 +61,7 @@ return new class extends Migration
             'bankName' => 's', 'reference' => 's', 'payerName' => 's', 'description' => 't',
             'receiptFileName' => 's', 'supportingFileName' => 's', 'status' => 's', 'submittedAt' => 's',
             'reviewedById' => 's', 'reviewedAt' => 's', 'verificationNotes' => 't', 'rejectionReason' => 't',
-            'balanceAfter' => 'b',
+            'balanceAfter' => 'b', 'meterId' => 's',                  // meterId: an online top-up of a prepaid meter is a payment with no invoice
         ],
         'maintenance' => [
             'code' => 's', 'propertyId' => 's', 'unitId' => 's', 'tenantId' => 's', 'title' => 's',
@@ -123,7 +125,7 @@ return new class extends Migration
     public function up(): void
     {
         foreach ($this->tables as $name => $columns) {
-            Schema::create($name, function (Blueprint $t) use ($columns) {
+            Schema::create($name, function (Blueprint $t) use ($name, $columns) {
                 $t->string('id')->primary();
                 foreach ($columns as $col => $type) {
                     match ($type) {
@@ -135,6 +137,20 @@ return new class extends Migration
                         'o' => $t->boolean($col)->nullable(),
                         'j' => $t->jsonb($col)->nullable(),
                     };
+                }
+
+                // Every record belongs to one customer (organization): see App\Models\Concerns\BelongsToOrganization.
+                $t->string('organizationId')->nullable()->index();
+
+                // What needs more than a type: a default, or an index.
+                if ($name === 'meters') {
+                    $t->boolean('prepaid')->default(false);       // a prepaid meter holds credit (meter_credits); one still billed by invoice is postpaid
+                    $t->bigInteger('creditBalance')->default(0);  // naira; negative when the meter has been used past its credit
+                    $t->string('creditAlert')->nullable();        // low | out: what people were last told about the credit, null while it is fine
+                    $t->string('creditAlertedOn')->nullable();    // the day they were last told
+                }
+                if ($name === 'payments') {
+                    $t->index('meterId');
                 }
             });
         }
