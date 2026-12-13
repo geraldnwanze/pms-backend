@@ -332,6 +332,7 @@ class MembershipService
 
     private function revokeRow(PropertyMember $member, User $actor, string $summary): void
     {
+        $wasActive = $member->status === 'active';
         $member->forceFill(['status' => 'revoked', 'respondedAt' => now()->toIso8601String()])->save();
         $leaver = $member->user;
         $leaver?->recomputeRole();
@@ -341,6 +342,13 @@ class MembershipService
             $leaver->forceFill(['tenantId' => null])->save();
         }
         $this->audit->record($actor, 'delete', 'PropertyMember', $member->id, $summary);
+
+        // Managers heard when this person joined, so they hear when access ends. An unanswered invitation never gave any.
+        if ($wasActive) {
+            $who = $leaver?->name ?? $member->email;
+            $how = $actor->id === $member->userId ? 'left' : 'was removed from';
+            $this->tellManagers($member, 'Household member removed', "{$who} {$how} ".$this->tenantName($member).'\'s household at '.(Property::query()->whereKey($member->propertyId)->value('name') ?? 'the property').'.');
+        }
     }
 
     /** @return array<int,string> the tenant records this person is the tenant of (never one they only belong to as family) */
