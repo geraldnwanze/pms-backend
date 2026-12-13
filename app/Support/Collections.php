@@ -41,6 +41,7 @@ class Collections
         'events' => Models\CalendarEvent::class,
         'levy-charges' => Models\LevyCharge::class,
         'demand-notices' => Models\DemandNotice::class,
+        'meter-credits' => Models\MeterCredit::class,
     ];
 
     public static function keys(): array
