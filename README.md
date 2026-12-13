@@ -265,7 +265,14 @@ before stay postpaid, billed by invoice, until switched over; the postpaid billi
   nothing read-but-unbilled), and `GET /meters/{id}/credit-history`, which the tenant who holds the unit can also read for their own meter. Credit cannot be changed through the ordinary meter edit.
 - **Switching existing meters:** `php artisan pms:switch-meters-to-prepaid [--bill-first] [--dry-run]` (for every customer). With `--bill-first` the unbilled use is billed first, as the monthly run
   would; without it, meters with unbilled use or no rate are listed and left postpaid.
-- **Not here yet:** online top-up by the tenant, low-credit alerts, and the settlement of leftover credit (or a shortfall) at move-out.
+- **Online top-up by the tenant** (`POST /payments/paystack/top-up {meterId, amount}`, ₦100 to ₦10,000,000, module `utilities`, 10 a minute): only the tenant who holds the meter's unit today
+  (a lease that has ended or not begun does not count), only on a prepaid meter with a rate. It records a payment with **no invoice** (`type = meter-topup`, `meterId`, status `initiated`) and starts
+  a Paystack checkout in the customer's own account; **nothing is credited yet**. When Paystack confirms it (the browser's return calls `POST /payments/paystack/verify`, and the webhook is the
+  backstop if the tenant never comes back) `settle()` credits the meter instead of an invoice: the payment is re-read under a lock, an approved one is left alone, only what Paystack says was paid
+  is credited, and the database refuses a second credit for the same payment. A failed or abandoned checkout credits nothing; a checkout Paystack refuses or cannot be reached for is recorded as
+  failed and answered with a plain 502. A top-up is **not rent**: it is left out of the owner statement's collections, and it cannot be refunded as a payment (take the credit off with an adjustment,
+  and return the money through Paystack). It cannot be forged through the manual payment form.
+- **Not here yet:** low-credit alerts, and the settlement of leftover credit (or a shortfall) at move-out.
 
 ### Team membership & invitations
 

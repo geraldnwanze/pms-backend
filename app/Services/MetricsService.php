@@ -206,7 +206,7 @@ class MetricsService
             ->when($from, fn ($x) => $x->where($col, '>=', $from))
             ->when($to, fn ($x) => $x->where($col, '<=', $to));
 
-        $collected = $window(Payment::query()->whereIn('propertyId', $propertyIds ?: ['__none__'])->where('status', 'approved'), 'paymentDate')->sum('amount');
+        $collected = $window(Payment::query()->whereIn('propertyId', $propertyIds ?: ['__none__'])->where('status', 'approved')->where(fn ($q) => $q->whereNull('type')->orWhere('type', '!=', MeterCreditService::PAYMENT_TYPE)), 'paymentDate')->sum('amount');
         $expenses = $window(Expense::query()->whereIn('propertyId', $propertyIds ?: ['__none__'])->whereIn('status', ['approved', 'paid']), 'date')->sum('amount');
 
         return [

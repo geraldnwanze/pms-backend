@@ -5,6 +5,8 @@ namespace App\Services;
 use App\Models\AutoDebitSetup;
 use App\Models\BillingCharge;
 use App\Models\Invoice;
+use App\Models\Lease;
+use App\Models\Meter;
 use App\Models\Organization;
 use App\Models\Payment;
 use App\Models\Tenant;
@@ -190,6 +192,65 @@ class PaystackService
             'reference' => $reference,
             'payment' => $payment->refresh(),
         ];
+    }
+
+    /**
+     * Start a hosted checkout that tops up a prepaid meter: a payment with no invoice, which credits the meter when Paystack confirms it
+     * (the browser's return and the webhook both end in verify(), which settles it once). Only the tenant who holds the meter's unit
+     * may pay for it; money goes to the customer's own Paystack account like rent.
+     *
+     * @return array{authorizationUrl:string,reference:string,payment:Payment}
+     */
+    public function initializeTopUp(User $user, string $meterId, int $amount): array
+    {
+        abort_unless($this->configured(), 503, 'Online payments are not configured.');
+        abort_unless($amount >= MeterCreditService::MIN_ONLINE_TOPUP && $amount <= MeterCreditService::MAX_TOPUP, 422,
+            'A top-up must be between ₦'.number_format(MeterCreditService::MIN_ONLINE_TOPUP).' and ₦'.number_format(MeterCreditService::MAX_TOPUP).'.');
+
+        $meter = Meter::query()->find($meterId);
+        abort_unless($meter && $meter->prepaid && $meter->unitId, 404, 'There is no prepaid meter to top up.');
+
+        $today = now()->toDateString();
+        $lease = Lease::query()->where('unitId', $meter->unitId)->whereIn('status', LeaseService::CURRENT)
+            ->where('startDate', '<=', $today)->where('endDate', '>=', $today)->orderByDesc('startDate')->first();
+        abort_unless($lease && in_array($lease->tenantId, $user->tenantRecordIds(), true), 403, 'You can only top up the meter of the unit you rent.');
+        abort_unless((float) $meter->ratePerUnit > 0, 422, 'This meter has no rate yet, so credit cannot be turned into units. Please ask your property manager.');
+
+        $tenant = Tenant::query()->find($lease->tenantId);
+        $email = $tenant?->email ?: $user->email;
+        $reference = 'PSK-'.Str::upper(Str::random(18));
+
+        $id = 'pay_'.Str::lower(Str::random(12));
+        $payment = Payment::query()->create([
+            'id' => $id, 'code' => 'PAY-'.Str::upper(substr($id, -5)),
+            'invoiceId' => null, 'meterId' => $meter->id, 'leaseId' => $lease->id, 'unitId' => $meter->unitId, 'propertyId' => $meter->propertyId, 'tenantId' => $lease->tenantId,
+            'type' => MeterCreditService::PAYMENT_TYPE, 'method' => 'online', 'amount' => $amount, 'paymentDate' => $today, 'reference' => $reference,
+            'payerName' => $tenant?->name ?? $user->name, 'description' => "Online credit for {$meter->type} meter {$meter->meterNumber}",
+            'status' => 'initiated', 'submittedAt' => now()->toIso8601String(), 'gateway' => 'paystack', 'gatewayReference' => $reference,
+        ]);
+
+        try {
+            $response = $this->api()->post('/transaction/initialize', [
+                'email' => $email, 'amount' => $amount * 100, 'currency' => 'NGN', 'reference' => $reference,
+                'callback_url' => FrontendUrl::to((string) config('services.paystack.callback_path')),
+                'metadata' => ['paymentId' => $payment->id, 'meterId' => $meter->id, 'meterNumber' => $meter->meterNumber, 'tenantId' => $lease->tenantId],
+            ]);
+        } catch (\Throwable $e) {
+            // Paystack could not be reached: say so on the payment rather than leave it looking as if a checkout is open.
+            $payment->update(['status' => 'failed', 'gatewayStatus' => 'init_failed', 'rejectionReason' => 'Could not reach Paystack.']);
+            Log::error('Paystack top-up initialize unreachable', ['reference' => $reference, 'error' => $e->getMessage()]);
+            throw new RuntimeException('Could not reach Paystack.', 0, $e);
+        }
+
+        if (! $response->ok() || ! $response->json('status')) {
+            $payment->update(['status' => 'failed', 'gatewayStatus' => 'init_failed', 'rejectionReason' => $response->json('message') ?? 'Could not start checkout.']);
+            Log::error('Paystack top-up initialize failed', ['reference' => $reference, 'body' => $response->body()]);
+            throw new RuntimeException($response->json('message') ?? 'Could not start the payment.');
+        }
+
+        $payment->update(['gatewayStatus' => 'pending']);
+
+        return ['authorizationUrl' => (string) $response->json('data.authorization_url'), 'reference' => $reference, 'payment' => $payment->refresh()];
     }
 
     /**
