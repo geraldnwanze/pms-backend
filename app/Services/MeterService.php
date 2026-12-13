@@ -6,10 +6,8 @@ use App\Models\Lease;
 use App\Models\Meter;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Gate;
 
 class MeterService extends CrudService
 {
@@ -25,8 +23,8 @@ class MeterService extends CrudService
 
     protected string $idPrefix = 'mtr';
 
-    /** Every new meter is prepaid, with no credit yet: the app does not bill meters by invoice any more. */
-    protected array $createDefaults = ['history' => [], 'prepaid' => true, 'creditBalance' => 0];
+    /** Every meter is prepaid, and a new one has no credit yet: the app does not bill meters by invoice. */
+    protected array $createDefaults = ['history' => [], 'creditBalance' => 0];
 
     protected bool $tenantUnitScoped = true;
 
@@ -51,8 +49,7 @@ class MeterService extends CrudService
     {
         $data = parent::prepareForCreate($user, $data);
 
-        // Whatever the client sends, a new meter starts prepaid with nothing on it, and a reading it arrives with is its starting point.
-        $data['prepaid'] = true;
+        // Whatever the client sends, a new meter starts with no credit, and a reading it arrives with is its starting point.
         $data['creditBalance'] = 0;
         if (($data['currentReading'] ?? null) !== null) {
             $data['billedReading'] = $data['currentReading'];
@@ -102,28 +99,26 @@ class MeterService extends CrudService
         $stored = DB::transaction(function () use ($id, $value, $date, $userId) {
             $meter = Meter::query()->whereKey($id)->lockForUpdate()->firstOrFail();
 
-            // A prepaid meter turns use into naira at its rate, so without one a reading could not be charged and would be lost.
-            abort_if($meter->prepaid && (float) $meter->ratePerUnit <= 0, 422, 'Set the rate per unit on this meter before recording a reading: it is what the use is charged at.');
+            // A meter turns use into naira at its rate, so without one a reading could not be charged and would be lost.
+            abort_if((float) $meter->ratePerUnit <= 0, 422, 'Set the rate per unit on this meter before recording a reading: it is what the use is charged at.');
 
             $history = $meter->history ?? [];
             $history[] = ['date' => $date, 'value' => $value];
 
             $meter->update([
-                // A meter never yet billed keeps its starting point, so use between bills is not lost as readings roll on.
-                'billedReading' => $meter->billedReading ?? $meter->previousReading ?? $meter->currentReading,
                 'previousReading' => $meter->currentReading,
                 'currentReading' => $value,
                 'history' => $history,
             ]);
 
-            // A prepaid meter's use comes off its credit in the same transaction (and under the same lock) as the reading is stored.
+            // The use comes off the meter's credit in the same transaction (and under the same lock) as the reading is stored.
             app(MeterCreditService::class)->chargeUsage($meter->refresh(), $date, $userId);
 
             return $meter->refresh();
         });
 
         // The credit may have just run low or out: tell people (never failing the reading). Move-out readings ask not to, as the tenant is leaving.
-        if ($alert && $stored->prepaid) {
+        if ($alert) {
             try {
                 app(CreditAlertService::class)->check($stored);
             } catch (\Throwable $e) {
@@ -134,31 +129,7 @@ class MeterService extends CrudService
         return $stored;
     }
 
-    /**
-     * Every meter this person could bill by hand, optionally within some properties: on a unit, with a reading,
-     * in a property they can see and may edit meters of.
-     *
-     * @param  array<int,string>|null  $propertyIds
-     * @return Collection<int,Meter>
-     */
-    public function billableBy(User $user, ?array $propertyIds = null): Collection
-    {
-        $query = $this->scopeQuery(Meter::query(), $user)->where('prepaid', false)->whereNotNull('unitId')->whereNotNull('currentReading')->orderBy('id');
-
-        if ($propertyIds !== null) {
-            $query->whereIn('propertyId', $propertyIds);
-        }
-
-        // Whether someone may edit a meter depends on who they are and which property it is in, not on the meter itself,
-        // so ask once per property rather than once per meter (each answer costs a few queries).
-        $mayEditIn = [];
-
-        return $query->get()->filter(function (Meter $m) use ($user, &$mayEditIn) {
-            return $mayEditIn[$m->propertyId] ??= Gate::forUser($user)->allows('update', $m);
-        })->values();
-    }
-
-    /** Billing a meter is a management action: whoever may edit the meter may bill it. */
+    /** Managing a meter's credit is a management action: whoever may edit the meter may do it. */
     public function assertMayBill(User $user, Meter $meter): void
     {
         $this->locate($user, $meter->id);

@@ -29,7 +29,7 @@ class MoveOutSettlementTest extends PmsTestCase
     {
         return Meter::query()->create($over + [
             'id' => 'mtr_p', 'propertyId' => 'prop_a', 'unitId' => 'unit_a', 'type' => 'electricity', 'meterNumber' => 'E-100', 'unitOfMeasure' => 'kWh',
-            'currentReading' => 100, 'billedReading' => 100, 'ratePerUnit' => 60, 'history' => [['date' => '2026-11-01', 'value' => 100]], 'prepaid' => true, 'creditBalance' => $balance,
+            'currentReading' => 100, 'billedReading' => 100, 'ratePerUnit' => 60, 'history' => [['date' => '2026-11-01', 'value' => 100]], 'creditBalance' => $balance,
         ]);
     }
 
@@ -106,20 +106,6 @@ class MoveOutSettlementTest extends PmsTestCase
         $this->assertSame(0, Invoice::query()->count());
         $this->assertNull($r['meta']['creditShortfall']);
         $this->assertSame(0, MeterCredit::query()->where('kind', 'settlement')->count());
-    }
-
-    public function test_the_postpaid_final_bill_and_the_prepaid_shortfall_are_separate_invoices_each_for_its_own_meters(): void
-    {
-        $this->meter(0);
-        $this->meter(0, ['id' => 'mtr_w', 'type' => 'water', 'meterNumber' => 'W-1', 'unitOfMeasure' => 'm3', 'ratePerUnit' => 100, 'prepaid' => false, 'billedReading' => 100, 'currentReading' => 100]);
-
-        $r = $this->moveOut(['mtr_p' => 110, 'mtr_w' => 105])->assertOk()->json();
-
-        $this->assertSame(2, Invoice::query()->count());
-        $this->assertSame(500, $r['meta']['finalBill']['total'], 'the postpaid water: 5 m3 × ₦100');
-        $this->assertSame(600, $r['meta']['creditShortfall']['total'], 'the prepaid electricity: 10 units × ₦60 past its credit');
-        $this->assertSame(['mtr_w'], array_column(Invoice::query()->find($r['meta']['finalBill']['id'])->lineItems, 'meterId'));
-        $this->assertSame(['mtr_p'], array_column(Invoice::query()->find($r['meta']['creditShortfall']['id'])->lineItems, 'meterId'));
     }
 
     public function test_nothing_is_raised_while_someone_else_holds_the_unit(): void
@@ -288,18 +274,16 @@ class MoveOutSettlementTest extends PmsTestCase
         $this->assertNull($code(fn () => $service->refund($this->w->admin, 'mtr_p', 1_000, 'cash')));
     }
 
-    public function test_only_staff_of_the_property_can_refund_credit_and_a_postpaid_meter_has_none(): void
+    public function test_only_staff_of_the_property_can_refund_credit(): void
     {
         $this->meter(1_000);
         $this->meter(1_000, ['id' => 'mtr_b', 'propertyId' => 'prop_b', 'unitId' => 'unit_b', 'meterNumber' => 'E-B']);
-        $this->meter(0, ['id' => 'mtr_post', 'prepaid' => false, 'meterNumber' => 'POST']);
         $post = fn (string $id, $who) => $this->as($who)->postJson("/api/v1/meters/{$id}/refund", ['amount' => 100, 'method' => 'cash']);
 
         $post('mtr_p', $this->w->tenantUser)->assertStatus(403);
         $post('mtr_p', $this->w->stranger)->assertStatus(403);
         $post('mtr_p', $this->w->ownerA)->assertStatus(403);
         $post('mtr_b', $this->w->managerA)->assertStatus(403);
-        $post('mtr_post', $this->w->managerA)->assertStatus(422);
         $post('mtr_p', $this->w->managerA)->assertCreated();
         $this->assertSame(900, $this->balance());
         $this->assertSame(1_000, $this->balance('mtr_b'));
@@ -307,12 +291,11 @@ class MoveOutSettlementTest extends PmsTestCase
 
     // ---- The settlement list -------------------------------------------------------------------------------------------
 
-    public function test_staff_see_what_is_left_on_the_leases_prepaid_meters_and_what_to_do_about_each(): void
+    public function test_staff_see_what_is_left_on_the_leases_meters_and_what_to_do_about_each(): void
     {
         $this->meter(9_400);
         $this->meter(-250, ['id' => 'mtr_w', 'type' => 'water', 'meterNumber' => 'W-1', 'unitOfMeasure' => 'm3']);
         $this->meter(0, ['id' => 'mtr_g', 'type' => 'gas', 'meterNumber' => 'G-1', 'unitOfMeasure' => 'kg']);
-        $this->meter(0, ['id' => 'mtr_post', 'prepaid' => false, 'meterNumber' => 'POST']);                       // not prepaid: not listed
         $this->meter(5_000, ['id' => 'mtr_b', 'propertyId' => 'prop_b', 'unitId' => 'unit_b', 'meterNumber' => 'E-B']);   // another unit: not listed
 
         $rows = collect($this->as($this->w->managerA)->getJson('/api/v1/leases/lease_a/meter-settlement')->assertOk()->json('data'))->keyBy('meterId');

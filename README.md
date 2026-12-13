@@ -249,8 +249,8 @@ Recurring charges an estate or building raises on its units (service charge, sec
 
 ### Prepaid meters (credit)
 
-Every new meter is **prepaid**: it holds a credit balance in whole naira, and its readings take the use off it at the meter's rate, so a tenant can see what is left. (Meters that existed
-before stay postpaid, billed by invoice, until switched over; the postpaid billing code is unchanged and now ignores prepaid meters.)
+Every meter is **prepaid**: it holds a credit balance in whole naira, and its readings take the use off it at the meter's rate, so a tenant can see what is left. There is no invoice-based
+meter billing (no bill-per-meter, bulk or monthly run, or final bill): the only invoice a meter can lead to is the one for use past its credit when a tenant moves out.
 
 - **The ledger:** every movement is a row in `meter_credits` (`opening`, `topup`, `usage`, `adjustment`, `refund` later), written in the same transaction and under the meter's row lock as the
   balance it changes, so the balance is always the sum of its rows and two writers cannot lose one another. The balance can go **below zero** (used past its credit); the next top-up pays that
@@ -261,10 +261,7 @@ before stay postpaid, billed by invoice, until switched over; the postpaid billi
 - **What is left:** the meter carries `creditBalance`, `remainingUnits` (what the credit buys), `dailyUse` (from the last 30 days of readings), `daysLeft`, `creditState` (`ok`, `low` when it should
   run out within 3 days at that rate, `out` at zero or below) and `creditAsOf` (the latest reading's date: "remaining" is as of then, and between readings it is an estimate).
 - **Staff** (the people who may edit the meter; module `utilities`): `POST /meters/{id}/credit {amount, method: cash|transfer|other, reference?, note?, date?}` (₦1 to ₦10,000,000; audited; the
-  tenant is told in the app), `POST /meters/{id}/adjust {amount, note}` (either direction, a reason is required), `POST /meters/{id}/prepaid` (switch a postpaid meter over: it needs a rate and
-  nothing read-but-unbilled), and `GET /meters/{id}/credit-history`, which the tenant who holds the unit can also read for their own meter. Credit cannot be changed through the ordinary meter edit.
-- **Switching existing meters:** `php artisan pms:switch-meters-to-prepaid [--bill-first] [--dry-run]` (for every customer). With `--bill-first` the unbilled use is billed first, as the monthly run
-  would; without it, meters with unbilled use or no rate are listed and left postpaid.
+  tenant is told in the app), `POST /meters/{id}/adjust {amount, note}` (either direction, a reason is required), and `GET /meters/{id}/credit-history`, which the tenant who holds the unit can also read for their own meter. Credit cannot be changed through the ordinary meter edit.
 - **Online top-up by the tenant** (`POST /payments/paystack/top-up {meterId, amount}`, ₦100 to ₦10,000,000, module `utilities`, 10 a minute): only the tenant who holds the meter's unit today
   (a lease that has ended or not begun does not count), only on a prepaid meter with a rate. It records a payment with **no invoice** (`type = meter-topup`, `meterId`, status `initiated`) and starts
   a Paystack checkout in the customer's own account; **nothing is credited yet**. When Paystack confirms it (the browser's return calls `POST /payments/paystack/verify`, and the webhook is the
@@ -276,14 +273,14 @@ before stay postpaid, billed by invoice, until switched over; the postpaid billi
   **worse** (fine to low, fine or low to out) the tenant who holds the unit is told in the app, and the managers too when it has run out ("A meter is out of credit", linking to
   `/utilities?credit=out`). The same news is not repeated on every reading; a top-up that makes it fine resets it, so the next time it runs low is news again, and one that only improves it is
   quiet. `pms:credit-reminders` (daily 07:20, every customer, `--date` for testing) repeats it every 3 days while the meter stays low or out. A unit nobody holds is left alone, a common-area
-  meter tells only the managers (and only when out), a postpaid meter never alerts, and an alert that cannot be sent never fails the reading behind it. Move-out readings do not alert. No email.
-- **Moving out** (`MeterCreditService::settleOnMoveOut`, run when a lease is terminated and when one runs out, like the postpaid final bill, and only when nobody else holds the unit): a meter
+  meter tells only the managers (and only when out), and an alert that cannot be sent never fails the reading behind it. Move-out readings do not alert. No email.
+- **Moving out** (`MeterCreditService::settleOnMoveOut`, run when a lease is terminated and when one runs out, and only when nobody else holds the unit): a meter
   used past its credit is the leaver's debt, so one invoice is raised to them (a line for each such meter, due in 14 days, `type utility`) and each meter is brought back to nothing by a
   `settlement` row, in one transaction, so the next tenant does not start owing it; it never fails the termination. The deposit can be applied against that invoice like any arrears. Credit
   **left over** is the tenant's money and is never touched automatically: `POST /meters/{id}/refund {amount, method, reference?, note?}` (staff; no more than the meter holds; recorded, audited,
   the last tenant told) takes it off once it has been handed back. `GET /leases/{id}/meter-settlement` (staff who manage meters) lists the lease's prepaid meters as `surplus`, `shortfall` or
   `settled`, and the termination answer carries the same list plus `creditShortfall`.
-- **Not here yet:** retiring the postpaid billing screens, and email for any of these notices.
+- **Not here yet:** email for any of these notices.
 
 ### Team membership & invitations
 
@@ -381,14 +378,14 @@ always on. Everything else is a **module** that a **superadmin** can switch off 
 - sends nothing in `GET /bootstrap`, and is trimmed from the dashboards, the resident portal and analytics (the API empties the module's
   lists and queues; the app also leaves out the tiles and cards that show its figures, such as open maintenance or expenses);
 - stops its scheduled work (the commands print `Skipped: the … module is turned off.`), and its follow-on effects in other
-  flows (no closing readings or final bill at move-out while Utilities is off; no card saved for auto-debit while Auto-debit is off).
+  flows (no closing readings at move-out while Utilities is off; no card saved for auto-debit while Auto-debit is off).
 
 Nothing is deleted: switching a module back on restores everything. Every module is on until a superadmin says otherwise (only the
 switched-off ones are stored, in the `modules` row of the `settings` table), so a module added later is on by default.
 
 | Key | Module | Needs |
 |---|---|---|
-| `utilities` | Utilities & meters: readings, bill preview, bulk and monthly billing, the final bill at move-out | |
+| `utilities` | Utilities & meters: readings, prepaid credit and top-ups, move-out settlement | |
 | `auto-debit` | Auto-debit: saved card, charged on the due date | |
 | `reminders` | Late fees & reminders: late fees, rent reminders, lease-expiry reminders | |
 | `maintenance` | Maintenance requests and the work-order flow | |

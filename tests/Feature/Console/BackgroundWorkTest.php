@@ -67,7 +67,6 @@ class BackgroundWorkTest extends PmsTestCase
             'pms:rent-reminders' => '0 7 * * *',
             'pms:lease-expiry-reminders' => '15 7 * * *',
             'pms:auto-debit' => '30 7 * * *',
-            'pms:bill-utilities' => '15 6 1 * *',
             'queue:prune-failed' => '0 3 * * *',
         ];
 
