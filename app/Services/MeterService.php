@@ -91,7 +91,7 @@ class MeterService extends CrudService
      * written from a stale copy: not over a billing marker that moved a moment ago (which would bill the same use
      * twice), and not over another reading logged at the same time (which would lose a history entry).
      */
-    public function addReading(User $user, string $id, float $value, string $date): Meter
+    public function addReading(User $user, string $id, float $value, string $date, bool $alert = true): Meter
     {
         /** @var Meter $found */
         $found = $this->locate($user, $id);
@@ -99,7 +99,7 @@ class MeterService extends CrudService
 
         $userId = $user->id;
 
-        return DB::transaction(function () use ($id, $value, $date, $userId) {
+        $stored = DB::transaction(function () use ($id, $value, $date, $userId) {
             $meter = Meter::query()->whereKey($id)->lockForUpdate()->firstOrFail();
 
             // A prepaid meter turns use into naira at its rate, so without one a reading could not be charged and would be lost.
@@ -121,6 +121,17 @@ class MeterService extends CrudService
 
             return $meter->refresh();
         });
+
+        // The credit may have just run low or out: tell people (never failing the reading). Move-out readings ask not to, as the tenant is leaving.
+        if ($alert && $stored->prepaid) {
+            try {
+                app(CreditAlertService::class)->check($stored);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        return $stored;
     }
 
     /**

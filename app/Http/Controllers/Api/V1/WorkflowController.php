@@ -51,12 +51,17 @@ class WorkflowController extends Controller
             'closingReadings.*.value' => ['required', 'numeric', 'min:0'],
         ]);
 
-        [$lease, $invoice] = $this->leases->endTenancy($request->user(), $id, $data['closingReadings'] ?? []);
+        [$lease, $invoice, $shortfall] = $this->leases->endTenancy($request->user(), $id, $data['closingReadings'] ?? []);
 
         return $this->ok(
             new EntityResource($lease),
             'Lease terminated.',
-            ['finalBill' => $invoice ? ['id' => $invoice->id, 'code' => $invoice->code, 'total' => $invoice->total] : null],
+            [
+                'finalBill' => $invoice ? ['id' => $invoice->id, 'code' => $invoice->code, 'total' => $invoice->total] : null,
+                // Prepaid meters: use past the credit has been invoiced; credit still on the meters is the tenant's to be given back.
+                'creditShortfall' => $shortfall ? ['id' => $shortfall->id, 'code' => $shortfall->code, 'total' => $shortfall->total] : null,
+                'meterCredit' => app(MeterCreditService::class)->settlementOf($lease),
+            ],
         );
     }
 
@@ -125,6 +130,27 @@ class WorkflowController extends Controller
         $data = $request->validate(['limit' => ['nullable', 'integer', 'min:1', 'max:200']]);
 
         return $this->ok(app(MeterCreditService::class)->history($request->user(), $id, (int) ($data['limit'] ?? 100)), 'Credit history retrieved.');
+    }
+
+    /** POST /meters/{id}/refund: give a prepaid meter's remaining credit back to the tenant (paid outside the app) and take it off the meter. */
+    public function refundMeterCredit(Request $request, string $id): JsonResponse
+    {
+        $data = $request->validate([
+            'amount' => ['required', 'integer', 'min:1', 'max:'.MeterCreditService::MAX_TOPUP],
+            'method' => ['required', 'in:'.implode(',', MeterCreditService::METHODS)],
+            'reference' => ['nullable', 'string', 'max:120'],
+            'note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $meter = app(MeterCreditService::class)->refund($request->user(), $id, (int) $data['amount'], $data['method'], $data['reference'] ?? null, $data['note'] ?? null);
+
+        return $this->created(new EntityResource($meter), 'Credit refunded.');
+    }
+
+    /** GET /leases/{id}/meter-settlement: what is left on the lease's prepaid meters, to settle when the tenant leaves. */
+    public function leaseMeterSettlement(Request $request, string $id): JsonResponse
+    {
+        return $this->ok(app(MeterCreditService::class)->settlement($request->user(), $id), 'Meter credit retrieved.');
     }
 
     public function deposit(Request $request, string $id): JsonResponse

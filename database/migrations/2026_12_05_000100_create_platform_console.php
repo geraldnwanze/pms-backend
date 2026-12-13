@@ -25,18 +25,10 @@ return new class extends Migration
             $t->text('summary');
             $t->string('createdAt')->index();
         });
-
-        Schema::table('organizations', function (Blueprint $t) {
-            $t->string('suspendedAt')->nullable();
-            $t->text('suspensionNote')->nullable();
-        });
     }
 
     public function down(): void
     {
-        Schema::table('organizations', function (Blueprint $t) {
-            $t->dropColumn(['suspendedAt', 'suspensionNote']);
-        });
         Schema::dropIfExists('platform_actions');
     }
 };

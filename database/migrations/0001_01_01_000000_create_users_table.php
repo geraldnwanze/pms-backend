@@ -22,6 +22,7 @@ return new class extends Migration
             $table->boolean('twoFactorEnabled')->default(false);
             $table->string('lastLoginAt')->nullable();
             $table->string('status')->default('active');
+            $table->string('organizationId')->nullable()->index();   // the customer this person belongs to; none for the platform's own operators
             $table->string('password')->nullable();
             $table->rememberToken();
             $table->timestamps();

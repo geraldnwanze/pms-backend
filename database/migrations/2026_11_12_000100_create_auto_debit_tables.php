@@ -19,6 +19,7 @@ return new class extends Migration
     {
         Schema::create('auto_debit_mandates', function (Blueprint $table) {
             $table->string('id')->primary();
+            $table->string('organizationId')->nullable()->index();
             $table->string('tenantId')->index();
             $table->string('userId')->nullable();
             $table->string('email');                       // Paystack requires the customer email on every charge
@@ -37,6 +38,7 @@ return new class extends Migration
 
         Schema::create('auto_debit_setups', function (Blueprint $table) {
             $table->string('id')->primary();
+            $table->string('organizationId')->nullable()->index();
             $table->string('reference')->unique();
             $table->string('tenantId')->index();
             $table->string('userId')->nullable();
@@ -47,6 +49,7 @@ return new class extends Migration
 
         Schema::create('auto_debit_attempts', function (Blueprint $table) {
             $table->string('id')->primary();
+            $table->string('organizationId')->nullable()->index();
             $table->string('invoiceId');
             $table->string('tenantId')->index();
             $table->string('mandateId')->nullable();

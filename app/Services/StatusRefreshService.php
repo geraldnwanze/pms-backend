@@ -83,6 +83,9 @@ class StatusRefreshService
                         if ($want === 'expired' && $this->utilities->billFinal('system', $lease->refresh(), $today)) {
                             $out['finalBills']++;
                         }
+                        if ($want === 'expired' && app(MeterCreditService::class)->settleOnMoveOut('system', $lease->refresh(), $today)) {
+                            $out['finalBills']++;
+                        }
                     }
                 }
             });
