@@ -272,7 +272,18 @@ before stay postpaid, billed by invoice, until switched over; the postpaid billi
   is credited, and the database refuses a second credit for the same payment. A failed or abandoned checkout credits nothing; a checkout Paystack refuses or cannot be reached for is recorded as
   failed and answered with a plain 502. A top-up is **not rent**: it is left out of the owner statement's collections, and it cannot be refunded as a payment (take the credit off with an adjustment,
   and return the money through Paystack). It cannot be forged through the manual payment form.
-- **Not here yet:** low-credit alerts, and the settlement of leftover credit (or a shortfall) at move-out.
+- **Low-credit alerts** (`CreditAlertService`): after anything that changes a prepaid meter's credit (a reading, a top-up, an adjustment, a refund) the meter is looked at again. When it gets
+  **worse** (fine to low, fine or low to out) the tenant who holds the unit is told in the app, and the managers too when it has run out ("A meter is out of credit", linking to
+  `/utilities?credit=out`). The same news is not repeated on every reading; a top-up that makes it fine resets it, so the next time it runs low is news again, and one that only improves it is
+  quiet. `pms:credit-reminders` (daily 07:20, every customer, `--date` for testing) repeats it every 3 days while the meter stays low or out. A unit nobody holds is left alone, a common-area
+  meter tells only the managers (and only when out), a postpaid meter never alerts, and an alert that cannot be sent never fails the reading behind it. Move-out readings do not alert. No email.
+- **Moving out** (`MeterCreditService::settleOnMoveOut`, run when a lease is terminated and when one runs out, like the postpaid final bill, and only when nobody else holds the unit): a meter
+  used past its credit is the leaver's debt, so one invoice is raised to them (a line for each such meter, due in 14 days, `type utility`) and each meter is brought back to nothing by a
+  `settlement` row, in one transaction, so the next tenant does not start owing it; it never fails the termination. The deposit can be applied against that invoice like any arrears. Credit
+  **left over** is the tenant's money and is never touched automatically: `POST /meters/{id}/refund {amount, method, reference?, note?}` (staff; no more than the meter holds; recorded, audited,
+  the last tenant told) takes it off once it has been handed back. `GET /leases/{id}/meter-settlement` (staff who manage meters) lists the lease's prepaid meters as `surplus`, `shortfall` or
+  `settled`, and the termination answer carries the same list plus `creditShortfall`.
+- **Not here yet:** retiring the postpaid billing screens, and email for any of these notices.
 
 ### Team membership & invitations
 

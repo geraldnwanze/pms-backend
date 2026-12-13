@@ -18,6 +18,7 @@ return new class extends Migration
     {
         Schema::create('property_members', function (Blueprint $t) {
             $t->string('id')->primary();
+            $t->string('organizationId')->nullable()->index();
             $t->string('propertyId')->index();
             $t->string('userId')->nullable()->index();   // null until the invite is claimed
             $t->string('email')->index();                // invite target, lower-cased

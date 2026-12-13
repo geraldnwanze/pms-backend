@@ -14,6 +14,7 @@ return new class extends Migration
     {
         Schema::create('push_subscriptions', function (Blueprint $table) {
             $table->string('id')->primary();
+            $table->string('organizationId')->nullable()->index();
             $table->string('userId')->index();
             $table->text('endpoint');
             $table->string('publicKey');   // client p256dh key
