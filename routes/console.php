@@ -23,6 +23,7 @@ Schedule::command('pms:refresh-statuses')->dailyAt('06:30')->withoutOverlapping(
 Schedule::command('pms:apply-late-fees')->dailyAt('06:45')->withoutOverlapping();
 Schedule::command('pms:rent-reminders')->dailyAt('07:00')->withoutOverlapping();
 Schedule::command('pms:lease-expiry-reminders')->dailyAt('07:15')->withoutOverlapping();
+Schedule::command('pms:credit-reminders')->dailyAt('07:20')->withoutOverlapping();
 Schedule::command('pms:auto-debit')->dailyAt('07:30')->withoutOverlapping();
 
 // Housekeeping. Failed jobs are kept a week for inspection (`queue:failed`, `queue:retry`), then dropped.

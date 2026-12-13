@@ -173,6 +173,8 @@ Route::prefix('v1')->group(function () {
         Route::post('/meters/{id}/credit', [WorkflowController::class, 'topUpMeter'])->middleware(['module:utilities', 'throttle:60,1']);
         Route::post('/meters/{id}/adjust', [WorkflowController::class, 'adjustMeterCredit'])->middleware(['module:utilities', 'throttle:30,1']);
         Route::post('/meters/{id}/prepaid', [WorkflowController::class, 'makeMeterPrepaid'])->middleware(['module:utilities', 'throttle:30,1']);
+        Route::post('/meters/{id}/refund', [WorkflowController::class, 'refundMeterCredit'])->middleware(['module:utilities', 'throttle:30,1']);
+        Route::get('/leases/{id}/meter-settlement', [WorkflowController::class, 'leaseMeterSettlement'])->middleware('module:utilities');
         Route::get('/meters/{id}/credit-history', [WorkflowController::class, 'meterCreditHistory'])->middleware('module:utilities');
         Route::post('/tasks/{id}/toggle', [WorkflowController::class, 'toggleTask'])->middleware('module:planner');
         Route::post('/messages/mark-thread-read', [WorkflowController::class, 'markThreadRead'])->middleware('module:communications');

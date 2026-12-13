@@ -24,10 +24,17 @@ return new class extends Migration
             'create unique index invoices_lease_period_unique on %s (%s, %s) where %s is not null',
             $g->wrapTable('invoices'), $g->wrap('leaseId'), $g->wrap('periodStart'), $g->wrap('periodStart'),
         ));
+
+        // A levy charge bills a unit once per period too (chargeId is on the invoices table from the start).
+        DB::statement(sprintf(
+            'create unique index invoices_charge_unit_period_unique on %s (%s, %s, %s) where %s is not null',
+            $g->wrapTable('invoices'), $g->wrap('chargeId'), $g->wrap('unitId'), $g->wrap('periodStart'), $g->wrap('chargeId'),
+        ));
     }
 
     public function down(): void
     {
+        DB::statement('drop index if exists invoices_charge_unit_period_unique');
         DB::statement('drop index if exists invoices_lease_period_unique');
 
         Schema::table('invoices', function (Blueprint $table) {

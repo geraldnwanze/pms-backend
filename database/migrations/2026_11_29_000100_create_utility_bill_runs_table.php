@@ -15,6 +15,7 @@ return new class extends Migration
     {
         Schema::create('utility_bill_runs', function (Blueprint $table) {
             $table->string('id')->primary();
+            $table->string('organizationId')->nullable()->index();
             $table->string('propertyId')->index();
             $table->string('userId');
             $table->unsignedInteger('invoices');

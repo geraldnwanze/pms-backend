@@ -8,18 +8,13 @@ use Illuminate\Support\Facades\Schema;
 /**
  * Prepaid meters. A prepaid meter holds a credit balance in naira: top-ups add to it and each reading takes what was used away at the
  * meter's rate, so a tenant can see what is left. Every movement is a row in `meter_credits`, and the balance on the meter is only ever
- * changed together with a row, under the meter's row lock. Meters that already exist stay postpaid (billed by invoice) until they are
- * switched over; the database refuses a second credit for the same payment.
+ * changed together with a row, under the meter's row lock; the database refuses a second credit for the same payment. (The meter's own
+ * columns, `prepaid`, `creditBalance` and the low-credit alert markers, are part of the meters table.)
  */
 return new class extends Migration
 {
     public function up(): void
     {
-        Schema::table('meters', function (Blueprint $t) {
-            $t->boolean('prepaid')->default(false);
-            $t->bigInteger('creditBalance')->default(0);      // naira; negative when the meter has been used past its credit
-        });
-
         Schema::create('meter_credits', function (Blueprint $t) {
             $t->string('id')->primary();
             $t->string('organizationId')->nullable()->index();
@@ -54,6 +49,5 @@ return new class extends Migration
     {
         DB::statement('drop index if exists meter_credits_payment_unique');
         Schema::dropIfExists('meter_credits');
-        Schema::table('meters', fn (Blueprint $t) => $t->dropColumn(['prepaid', 'creditBalance']));
     }
 };

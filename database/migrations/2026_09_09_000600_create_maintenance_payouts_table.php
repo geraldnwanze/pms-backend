@@ -15,6 +15,7 @@ return new class extends Migration
     {
         Schema::create('maintenance_payouts', function (Blueprint $table) {
             $table->string('id')->primary();
+            $table->string('organizationId')->nullable()->index();
             $table->string('code');
             $table->string('maintenanceId')->index();
             $table->string('propertyId')->index();
