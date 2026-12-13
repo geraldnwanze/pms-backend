@@ -377,9 +377,15 @@ class MembershipService
 
     private function tellManagers(PropertyMember $member, string $title, string $body): void
     {
-        $this->notifications->push([
-            'kind' => 'system', 'title' => $title, 'body' => $body, 'forRole' => 'manager', 'link' => "/properties/{$member->propertyId}",
-        ]);
+        // Only the people running this property: a role-addressed notice would reach every manager in the organization.
+        $team = PropertyMember::query()->where('propertyId', $member->propertyId)->whereIn('role', ['owner', 'manager'])
+            ->where('status', 'active')->whereNotNull('userId')->pluck('userId')->unique();
+
+        foreach ($team as $userId) {
+            $this->notifications->push([
+                'kind' => 'system', 'title' => $title, 'body' => $body, 'forUserId' => $userId, 'link' => "/properties/{$member->propertyId}",
+            ]);
+        }
     }
 
     // ---- Internals ----------------------------------------------------
