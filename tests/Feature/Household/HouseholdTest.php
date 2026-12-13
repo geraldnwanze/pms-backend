@@ -73,9 +73,12 @@ class HouseholdTest extends AutoDebitTestCase
         $this->member();
 
         $this->assertTrue(Notification::query()->where('forUserId', $this->w->tenantUser->id)->where('title', 'Invitation accepted')->exists());
-        $told = Notification::query()->where('forRole', 'manager')->where('title', 'Household member joined')->first();
-        $this->assertNotNull($told);
-        $this->assertStringContainsString("Ada Obi's unit at", $told->body);
+        $told = Notification::query()->where('title', 'Household member joined')->get();
+        $this->assertEqualsCanonicalizing([$this->w->managerA->id, $this->w->ownerA->id], $told->pluck('forUserId')->all());
+        $this->assertStringContainsString("Ada Obi's unit at", $told->first()->body);
+        $this->assertNull($told->first()->forRole, 'not addressed to a role, which would reach every property');
+        // Another property's team is not told.
+        $this->assertFalse(Notification::query()->where('title', 'Household member joined')->whereIn('forUserId', [$this->w->ownerB->id])->exists());
     }
 
     public function test_a_family_member_can_pay_the_tenants_invoice_but_not_save_a_card(): void
