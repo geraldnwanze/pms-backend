@@ -88,7 +88,7 @@ class BackgroundWorkTest extends PmsTestCase
     public function test_every_pms_command_that_does_work_is_on_the_schedule(): void
     {
         // The commands people run by hand are not scheduled; every other pms: command is.
-        $manual = ['pms:make-operator', 'pms:make-superadmin', 'pms:set-plan', 'pms:status'];
+        $manual = ['pms:make-operator', 'pms:make-superadmin', 'pms:set-plan', 'pms:status', 'pms:switch-meters-to-prepaid'];
         $scheduled = collect(app(Schedule::class)->events())->map(fn (Event $e) => (string) $e->command)->implode("\n");
 
         $missing = collect(array_keys(Artisan::all()))
