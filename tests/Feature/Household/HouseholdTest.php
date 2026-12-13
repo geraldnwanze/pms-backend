@@ -198,6 +198,29 @@ class HouseholdTest extends AutoDebitTestCase
         $this->assertSame([], collect($this->as($mum)->getJson('/api/v1/bootstrap')->json('data.invoices'))->all());
     }
 
+    public function test_the_property_team_is_told_when_a_joined_member_is_removed_or_leaves_but_not_for_a_withdrawn_invite(): void
+    {
+        $this->member('mum@family.test');
+        $this->member('dad@family.test');
+        $pending = $this->invite('aunt@family.test', 'relative')->assertCreated()->json('data.id');
+        $mum = PropertyMember::query()->where('email', 'mum@family.test')->value('id');
+        $dad = PropertyMember::query()->where('email', 'dad@family.test')->value('id');
+        $told = fn () => Notification::query()->where('title', 'Household member removed');
+
+        $this->as($this->w->tenantUser)->deleteJson("/api/v1/household/{$pending}")->assertOk();
+        $this->assertSame(0, $told()->count(), 'a withdrawn invitation gave no access');
+
+        $this->as($this->w->tenantUser)->deleteJson("/api/v1/household/{$mum}")->assertOk();
+        $this->as(User::query()->where('email', 'dad@family.test')->firstOrFail())->postJson("/api/v1/household/{$dad}/leave")->assertOk();
+
+        $rows = $told()->get();
+        $this->assertCount(4, $rows);
+        $this->assertEqualsCanonicalizing([$this->w->managerA->id, $this->w->ownerA->id], $rows->pluck('forUserId')->unique()->all());
+        $this->assertTrue($rows->contains(fn ($n) => str_contains($n->body, 'Mum was removed from Ada Obi')));
+        $this->assertTrue($rows->contains(fn ($n) => str_contains($n->body, 'Dad left Ada Obi')));
+        $this->assertFalse($told()->where('forUserId', $this->w->ownerB->id)->exists());
+    }
+
     public function test_another_tenant_cannot_remove_my_family_member(): void
     {
         $this->member();
